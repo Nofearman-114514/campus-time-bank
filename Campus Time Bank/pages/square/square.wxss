@@ -124,6 +124,11 @@
 .banner__item--2 { background: var(--g-credit); }
 
 .banner__img {
+  /* ★ 绝对定位盖满整个 swiper-item —— 父级有 padding（给无图时的 emoji 版留的），
+     不然图片会在 padding 里缩一圈，左右露出底下 banner__item 的背景色（绿边）*/
+  position: absolute;
+  left: 0;
+  top: 0;
   width: 100%;
   height: 100%;
 }

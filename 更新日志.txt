@@ -427,6 +427,7 @@ v0.6.3
        `pages/square/square.js` 加兜底：`image` 为空且 `_id` 是 b1/b2/b3 时，按 `_id` 用本地 `images/banner-N.png`。
     ② **绿色轮播和渐变头部糊在一起** → `.banner` 加 `6rpx` 白边 + 加重阴影 + `border-box` + 圆角 `--r-l`；
        b1 配色从绿（和 `--g-primary` 同色）换成靛紫。
+  · `.banner__img` 改绝对定位铺满 —— 之前它在 `.banner__item` 的 padding 里面，左右各缩一截、露出底下的背景色（绿边）。
 
 ---
 
