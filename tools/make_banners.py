@@ -119,7 +119,7 @@ def main():
 
     draw_banner(
         1,
-        [hex2rgb('#12B98A'), hex2rgb('#0EA47A'), hex2rgb('#0B8A66')],
+        [hex2rgb('#8B6CFF'), hex2rgb('#7050F0'), hex2rgb('#5B3FD9')],   # 靛紫（原为绿色，会和渐变头部同色糊在一起）
         '校园技能互助',
         ['广职院技能互助', '山上山下都能约到帮手'],
         '技',

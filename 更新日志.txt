@@ -422,6 +422,11 @@ v0.6.3
 
   · `app.js` 的离线提示文案：旧名字「校园时间银行」→「校内时间积分平台」；
     旧路径 `miniprogram/envList.js` → `Campus Time Bank/envList.local.js`。
+  · 轮播图两处修正：
+    ① **在线模式看不到图** → 云端 `banners` 的 `image` 还是空（initdb 幂等，不覆盖已存在文档）。
+       `pages/square/square.js` 加兜底：`image` 为空且 `_id` 是 b1/b2/b3 时，按 `_id` 用本地 `images/banner-N.png`。
+    ② **绿色轮播和渐变头部糊在一起** → `.banner` 加 `6rpx` 白边 + 加重阴影 + `border-box` + 圆角 `--r-l`；
+       b1 配色从绿（和 `--g-primary` 同色）换成靛紫。
 
 ---
 

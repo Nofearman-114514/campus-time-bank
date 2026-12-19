@@ -100,9 +100,12 @@
 
 .banner {
   height: 240rpx;
-  border-radius: var(--r-m);
+  box-sizing: border-box;
+  border-radius: var(--r-l);
+  /* ★ 白边 + 更重的阴影：否则绿色 b1 和渐变头部同色，会「糊」在一起看不出来 */
+  border: 6rpx solid #FFFFFF;
+  box-shadow: 0 12rpx 30rpx rgba(11, 138, 102, .22);
   overflow: hidden;
-  box-shadow: var(--sh-1);
 }
 
 .banner__item {

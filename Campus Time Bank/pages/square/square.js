@@ -87,7 +87,14 @@ Page({
     // 轮播
     try {
       const res = await api.skill.banners({})
-      this.setData({ banners: (res && res.list) || [] })
+      // ★ 云端 banners 的 image 可能还是空（initdb 幂等，不会改已存在文档）——
+      //   为空时按 _id 兜底到本地打包的三张图，保证在线模式也能看到轮播图
+      const list = ((res && res.list) || []).map(b => {
+        if (b && b.image) return b
+        const m = /^b([123])$/.exec((b && b._id) || '')
+        return Object.assign({}, b, { image: m ? '/images/banner-' + m[1] + '.png' : '' })
+      })
+      this.setData({ banners: list })
     } catch (e) {
       this.setData({ banners: [] })
     }
