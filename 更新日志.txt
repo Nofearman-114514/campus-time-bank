@@ -416,6 +416,12 @@ v0.6.3
 
   · `tools/check-wxml.mjs` 补了一条规则：`wx:else` / `wx:elif` 与 `wx:for` 同元素 → 直接报错
     （这个坑之前门禁没管，编译时才炸）。
+  · **修复白屏**：`utils/cloud.js` 的 `initCloud()` 原来直接 `wx.cloud.init({ env })`、**没有 try/catch** ——
+    开发者工具里「未选择环境」时它一抛错，`app.js` 的 `onLaunch` 就断了，整个 App 起不来（技能广场白屏、只剩下拉刷新）。
+    现在加了兜底：初始化失败 → `console.warn` → `envList.setDebugMode(true)` **自动降级到离线预览模式**（内置模拟数据）。
+
+  · `app.js` 的离线提示文案：旧名字「校园时间银行」→「校内时间积分平台」；
+    旧路径 `miniprogram/envList.js` → `Campus Time Bank/envList.local.js`。
 
 ---
 

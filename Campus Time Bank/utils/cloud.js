@@ -15,9 +15,17 @@ let _inited = false
 /** 懒初始化云开发（避免在 MOCK 模式下报错） */
 function initCloud() {
   if (_inited || isMock() || !envId) return
-  wx.cloud.init({ env: envId, traceUser: true })
-  _inited = true
-  log('云开发已初始化, env =', envId)
+  try {
+    wx.cloud.init({ env: envId, traceUser: true })
+    _inited = true
+    log('云开发已初始化, env =', envId)
+  } catch (e) {
+    // ★ 没选云环境 / 环境不可用时 wx.cloud.init 会直接抛错。
+    //   以前这里没有兜底 → app.js 的 onLaunch 中断 → 整个 App 白屏（2026-12-19 实锤）。
+    //   现在降级到离线预览：打开调试模式，页面照常用内置数据。
+    console.warn('[cloud] 云开发初始化失败，已降级为离线预览模式：', e)
+    try { envList.setDebugMode(true) } catch (_) {}
+  }
 }
 
 function log() {

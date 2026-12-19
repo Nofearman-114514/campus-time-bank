@@ -64,9 +64,9 @@ App({
 
     if (this.globalData.MOCK) {
       console.warn(
-        '%c[校园时间银行] 当前为【离线预览模式】\n' +
+        '%c[校内时间积分平台] 当前为【离线预览模式】\n' +
         '未检测到云开发环境 ID，正在使用内置模拟数据。\n' +
-        '接入真实后端：打开 miniprogram/envList.js 填写 ENV_ID。',
+        '接入真实后端：在 Campus Time Bank/envList.local.js 里填写 ENV_ID。',
         'color:#0EA47A;font-weight:bold'
       )
     }
