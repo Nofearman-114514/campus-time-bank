@@ -77,6 +77,23 @@
     <view wx:else class="chart-empty">暂无收支数据</view>
   </view>
 
+  <!-- ============ 支出分类分布（已完成订单；B38 后端 byCategory 此前未渲染） ============ -->
+  <view wx:if="{{byCategory.length}}" class="card chart-card">
+    <view class="between">
+      <text class="chart-card__title">支出分类分布</text>
+      <text class="chart-card__sub">按已完成订单统计</text>
+    </view>
+    <view class="cat-list">
+      <view wx:for="{{byCategory}}" wx:key="name" class="cat-row">
+        <text class="cat-row__name ellipsis">{{item.name}}</text>
+        <view class="cat-row__track">
+          <view class="cat-row__fill" style="width:{{item.width}}%"></view>
+        </view>
+        <text class="cat-row__val nums">{{item.value}} 枚</text>
+      </view>
+    </view>
+  </view>
+
   <!-- ============ 明细 ============ -->
   <view class="sec-title">
     <text class="sec-title__text">时间币明细</text>

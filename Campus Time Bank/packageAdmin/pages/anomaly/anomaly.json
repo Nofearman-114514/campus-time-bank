@@ -1,4 +1,5 @@
 {
   "navigationBarTitleText": "异常增长监控",
+  "enablePullDownRefresh": true,
   "usingComponents": {}
 }

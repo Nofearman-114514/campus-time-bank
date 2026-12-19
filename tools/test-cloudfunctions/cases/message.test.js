@@ -391,6 +391,16 @@ module.exports = async function (t) {
   t.eq((await t.call('message', 'o_sel', 'notices', {})).data.total, 1, 'o_sel 只看到自己的 1 条')
   t.eq((await t.call('message', 'o_ghost', 'notices', {})).code, 401, '未注册 → 401')
 
+  /* ---- B42：申诉结果通知 type='appeal' 可按类型筛到，并计入未读 ---- */
+  s27.notices.push({ _id: 'n6', _openid: 'o_buy', type: 'appeal', title: '申诉已成立', content: '已撤销相应处置', orderId: '', read: false, createTime: t.D(0.5) })
+  r = await t.call('message', 'o_buy', 'notices', { type: 'appeal' })
+  t.eq(r.code, 0, "B42 notices({ type:'appeal' }) 调用成功")
+  t.eq(r.data.total, 1, "★ B42 type='appeal' 能筛到申诉结果通知")
+  t.eq(r.data.list[0]._id, 'n6', '筛到的是 appeal 类型通知')
+  t.eq(r.data.list[0].type, 'appeal', '返回的 type 仍为 appeal')
+  t.eq((await t.call('message', 'o_buy', 'unreadTotal', {})).data.notice, 4, 'B42 未读总数包含 appeal 通知（原 3 条 + appeal 1 条）')
+  t.eq((await t.call('message', 'o_buy', 'notices', {})).data.total, 5, "type='all'/不传仍返回全部 5 条（含 appeal）")
+
   /* ==================================================================
    * 组 28：readNotice
    * ================================================================== */
@@ -437,4 +447,29 @@ module.exports = async function (t) {
   t.eq(r.data.templates[0].title, '新订单提醒', '模板标题中文文案')
   t.eq((await t.call('message', '', 'subConfig', {})).code, 0, '（已知行为）subConfig 是静态配置，不要求登录态')
   t.eq((await t.call('message', 'o_buy', 'nope', {})).code, 400, '未知 action → 400')
+
+  /* ==================================================================
+   * 组 30 · B52：零宽字符消息不能发送；正文里的零宽字符被清洗
+   * ================================================================== */
+  t.group('组 30 · B52 消息零宽字符：纯 U+200B/ZWJ → 400，正文清洗后落库')
+
+  t.seed()
+  t.store().chats = [{
+    _id: 'chat_zw', members: ['o_buy', 'o_sel'],
+    memberInfos: { o_buy: { nickName: '买家小明', avatarUrl: '', creditScore: 100 }, o_sel: { nickName: '卖家思远', avatarUrl: '', creditScore: 110 } },
+    unread: {}, lastMsg: '', lastMsgType: 'text', createTime: new Date()
+  }]
+  t.store().messages = []
+  r = await t.call('message', 'o_buy', 'send', { chatId: 'chat_zw', toId: 'o_sel', content: '\u200B', type: 'text' })
+  t.eq(r.code, 400, '★ 只发零宽空格 U+200B → 400「消息内容不能为空」')
+  t.ok(/不能为空/.test(r.msg), '零宽消息文案正确', r.msg)
+  t.eq(t.store().messages.length, 0, '零宽消息未落库')
+  r = await t.call('message', 'o_buy', 'send', { chatId: 'chat_zw', toId: 'o_sel', content: '\u200B \u200D ', type: 'text' })
+  t.eq(r.code, 400, '★ 零宽空格 + ZWJ + 普通空格混排 → 400')
+  r = await t.call('message', 'o_buy', 'send', { chatId: 'chat_zw', toId: 'o_sel', content: '\u200D', type: 'text' })
+  t.eq(r.code, 400, '★ 只发 ZWJ(U+200D) → 400')
+  r = await t.call('message', 'o_buy', 'send', { chatId: 'chat_zw', toId: 'o_sel', content: '\u200B你好\u200B', type: 'text' })
+  t.eq(r.code, 0, '带可见文字的零宽消息仍可发送')
+  t.eq(t.store().messages[0].content, '你好', '★ 消息首尾零宽字符被清洗后落库')
+  t.eq(t.store().chats[0].lastMsg, '你好', 'lastMsg 也取清洗后的内容')
 }

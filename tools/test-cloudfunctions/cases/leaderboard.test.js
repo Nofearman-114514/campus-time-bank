@@ -99,7 +99,10 @@ module.exports = async function (t) {
   r = await t.call('user', 'o_sel', 'leaderboard', { limit: 20 })
   t.eq(r.data.me.hidden, false, '默认参与')
   t.ok(r.data.me.rank >= 1, '默认有名次', String(r.data.me.rank))
-  t.eq(r.data.list.filter(x => x._openid === 'o_sel').length, 0, '（列表项不带 openid，这正是脱敏的意义）')
+  t.eq(r.data.list.filter(x => Object.prototype.hasOwnProperty.call(x, '_openid')).length, 0,
+    '（列表项不含 _openid 字段 —— 不直接暴露账号字段）')
+  t.eq(r.data.list.filter(x => x.openid === 'o_sel').length, 1,
+    '★ 但含用于跳转主页的 openid 字段（B18：排行榜行可点进对方主页）')
 
   /* 通过资料接口退出 */
   r = await t.call('login', 'o_sel', 'updateProfile', { leaderboardHidden: true })
@@ -183,8 +186,9 @@ module.exports = async function (t) {
   t.eq(one.avatarUrl, 'cloud://a.jpg', '头像照常返回（榜单一屏能认人，但不给全名）')
   t.eq(one.serveCount, u('o_sel').stats.serveCount, '带服务次数')
   t.eq(one.creditScore, u('o_sel').creditScore, '带信用分')
-  t.eq(JSON.stringify(one).indexOf('_openid') < 0, true,
-    '★★ 出参里**不含 openid** —— 榜单不该暴露账号标识')
+  t.eq(one.openid, 'o_sel', '★ 含用于跳转主页的 openid 字段（B18）')
+  t.eq(Object.prototype.hasOwnProperty.call(one, '_openid'), false,
+    '★★ 出参里**不含 _openid** —— 不把账号原始字段直接透出；但含用于主页跳转的 openid')
 
   /* ==================================================================
    * 组 7 · 学院：照常展示，**不脱敏**

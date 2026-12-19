@@ -20,6 +20,33 @@ const minsAgo = m => new Date(Date.now() - m * 60000)
 const clone = o => JSON.parse(JSON.stringify(o))
 const rid = p => `${p}_${Math.random().toString(36).slice(2, 10)}`
 
+/** 清洗不可见格式字符（B52；与云端 _shared.cleanText 同口径） */
+function cleanText(v) {
+  let s = String(v == null ? '' : v).replace(/[\u200B\u200C\u2060\uFEFF]/g, '')
+  if (!s.replace(/\u200D/g, '').trim()) s = s.replace(/\u200D/g, '')
+  return s
+}
+
+/** 轮播链接白名单（★ F-18，与云端 admin.bannerLinkOf 同口径） */
+const BANNER_ALLOWED_PATHS = [
+  '/pages/square/square', '/pages/order/list/list', '/pages/wallet/wallet', '/pages/mine/mine',
+  '/pages/auth/campus/campus', '/pages/publish/publish', '/pages/rank/rank', '/pages/badge/badge',
+  '/pages/about/about', '/pages/skill/detail/detail'
+]
+function bannerLinkOf(v) {
+  const link = cleanText(v == null ? '' : v).trim()
+  if (!link) return ''
+  const BAD = '轮播链接不合法：仅支持站内页面路径（如 /pages/auth/campus/campus）或 https:// 外链'
+  if (link.length > 300) fail(400, '轮播链接过长（最多 300 字符）')
+  if (/^https:\/\//i.test(link)) {
+    if (/[\s<>"'\\]/.test(link)) fail(400, BAD)
+    return link
+  }
+  if (link.indexOf('/pages/') !== 0 || /[\s<>"'\\]/.test(link) || link.indexOf('..') > -1 || link.indexOf('//') > -1) fail(400, BAD)
+  if (BANNER_ALLOWED_PATHS.indexOf(link.split('?')[0]) < 0) fail(400, BAD)
+  return link
+}
+
 /** 同一天？用于把演示数据按天聚合到趋势图 */
 function sameDay(a, b) {
   const x = new Date(a)
@@ -251,6 +278,26 @@ function isMockManager() {
 }
 function isMockDebugger() {
   return me().role === 'debugger'
+}
+/** 作者账号是否已被封禁（users.status=0）—— 封禁用户的技能对外不可见/不可收藏/不可下单（B07） */
+function isBannedUser(openid) {
+  const u = userMap[openid]
+  return !!u && Number(u.status) === 0
+}
+
+/** 与云端 admin.findUser 一致：缺参 400 / 查无 404，支持 openid 或 _id（B46） */
+function mockFindUser(key) {
+  if (key === undefined || key === null || key === '') fail(400, '缺少用户标识')
+  const u = users.find(x => x._openid === key || x._id === key)
+  if (!u) fail(404, '用户不存在')
+  return u
+}
+
+/** 本地「今天 00:00」的时间戳（B38：近 7 天窗口含今天，按本地日期与云端一致） */
+function startOfTodayTs() {
+  const d = new Date()
+  d.setHours(0, 0, 0, 0)
+  return d.getTime()
 }
 
 const users = [
@@ -911,7 +958,11 @@ const creditLogs = [
   { _id: rid('cl'), _openid: OPENID.me, change: 1, score: 107, reason: 'review_5', reasonText: '收到 5 星好评', orderId: orders[3]._id, createTime: daysAgo(11) },
   { _id: rid('cl'), _openid: OPENID.me, change: 3, score: 106, reason: 'ontime_streak', reasonText: '连续 5 单按时完成', orderId: '', createTime: daysAgo(12) },
   { _id: rid('cl'), _openid: OPENID.me, change: -5, score: 103, reason: 'cancel_after_accept', reasonText: '接单后取消 / 爽约', orderId: orders[5]._id, createTime: daysAgo(21) },
-  { _id: rid('cl'), _openid: OPENID.me, change: 2, score: 108, reason: 'order_finish', reasonText: '订单顺利完成', orderId: orders[4]._id, createTime: daysAgo(17) }
+  { _id: rid('cl'), _openid: OPENID.me, change: 2, score: 108, reason: 'order_finish', reasonText: '订单顺利完成', orderId: orders[4]._id, createTime: daysAgo(17) },
+  /* ★ 2026-12-19：给当前演示用户（张小明）留一条**近 7 天内**的扣分记录 ——
+     「我的 → 我的申诉」在没有入口参数时会列出可申诉的处置；没有这条的话，
+     离线演示时张小明没有任何可申诉对象（旧的 -5 分是 21 天前，已过 7 天窗口）。 */
+  { _id: 'demo_cl_me_report', _openid: OPENID.me, change: -5, score: 107, reason: 'report_valid', reasonText: '举报核实成立', orderId: '', createTime: daysAgo(2) }
 ,
   /* ★ 下面 3 条是**申诉功能的演示原料**（别人的流水，不再混进「我的明细」）：
      demo_cl_math_minus  math 被举报核实成立 → 扣 10 分  ← 申诉对象（已成立，分数已加回）
@@ -1091,9 +1142,10 @@ const config = {
  * ================================================================== */
 const PAGE_SIZE = 10
 
-function paginate(list, page, size) {
-  const p = Math.max(1, Number(page) || 1)
-  const n = Number(size) || PAGE_SIZE
+function paginate(list, page, size, defaultSize) {
+  // ★ B54：与云端 parsePage 同口径：page/size 用 parseInt，size 钳在 [1,50]
+  const p = Math.max(1, parseInt(page, 10) || 1)
+  const n = Math.min(50, Math.max(1, parseInt(size, 10) || defaultSize || PAGE_SIZE))
   const start = (p - 1) * n
   const slice = list.slice(start, start + n)
   return { list: clone(slice), total: list.length, hasMore: start + n < list.length }
@@ -1127,6 +1179,11 @@ const handlers = {
      *    如果将来要做「越权改写 coins/role」的防御性测试，必须连云端跑。
      */
     const patch = Object.assign({}, d || {})
+    if (patch.nickName !== undefined) {
+      // ★ B52：昵称清洗零宽字符后不能为空
+      patch.nickName = cleanText(patch.nickName).trim()
+      if (!patch.nickName) fail(400, '请填写昵称')
+    }
     if (patch.leaderboardHidden !== undefined) patch.leaderboardHidden = !!patch.leaderboardHidden
     Object.assign(me(), patch)
     me().updateTime = now()
@@ -1135,9 +1192,27 @@ const handlers = {
 
   'login.submitCampusAuth': d => {
     if (!d.realName || !d.studentNo) fail(400, '请填写姓名与学号')
-    me().authStatus = 1
-    me().authImages = d.authImages || []
+    if (me().authStatus === 2) fail(409, '你的校园认证已通过，无需重复提交')
+    if (me().authStatus === 1) fail(409, '认证资料审核中，请耐心等待')
+    const u = me()
+    u.realName = String(d.realName).trim()
+    u.studentNo = String(d.studentNo).trim()
+    if (d.campus !== undefined) u.campus = String(d.campus || u.campus || '')
+    if (d.college !== undefined) u.college = String(d.college || u.college || '')
+    if (d.major !== undefined) u.major = String(d.major || u.major || '')
+    u.authStatus = 1
+    u.authRemark = ''
+    u.authTime = now()
+    u.authImages = d.authImages || []
     return { authStatus: 1 }
+  },
+
+  'login.withdrawCampusAuth': () => {
+    if (me().authStatus !== 1) fail(409, '当前没有审核中的认证申请，无需撤回')
+    me().authStatus = 0
+    me().authRemark = ''
+    me().authTime = null
+    return { authStatus: 0 }
   },
 
   'login.bindPhone': () => ({ phone: '138****8888' }),
@@ -1152,17 +1227,18 @@ const handlers = {
 
   /* ================= skill ================= */
   'skill.list': d => {
-    let list = skills.filter(x => x.status === 1 || (d.includeMine && x.authorId === OPENID.me))
+    let list = skills.filter(x => (x.status === 1 || (d.includeMine && x.authorId === OPENID.me)) && !isBannedUser(x.authorId))
     if (d.categoryId) list = list.filter(x => x.categoryId === d.categoryId)
     if (d.type) list = list.filter(x => x.type === d.type)
-    if (d.keyword) {
-      const k = String(d.keyword).toLowerCase()
-      list = list.filter(x =>
-        x.title.toLowerCase().indexOf(k) > -1 ||
-        x.desc.toLowerCase().indexOf(k) > -1 ||
-        x.categoryName.indexOf(k) > -1 ||
-        (x.tags || []).some(t => t.toLowerCase().indexOf(k) > -1)
-      )
+    // ★ B53：与云端一致 —— trim、按空格分词 AND（最多 3 个词），每个词对 title/desc/tags/categoryName
+    //   做大小写不敏感的字面包含；不再把整串关键词当一个子串（多词搜索离线也能命中）。
+    const kwRaw = cleanText(d.keyword == null ? '' : d.keyword).trim()
+    if (kwRaw) {
+      const words = kwRaw.split(/\s+/).filter(Boolean).slice(0, 3).map(w => w.toLowerCase())
+      list = list.filter(x => {
+        const hay = [x.title, x.desc, x.categoryName].concat(x.tags || []).map(v => String(v == null ? '' : v).toLowerCase())
+        return words.every(w => hay.some(h => h.indexOf(w) > -1))
+      })
     }
     if (d.onlyVerified) list = list.filter(x => x.authorInfo && x.authorInfo.authStatus === 2)
     if (d.authorId) list = list.filter(x => x.authorId === d.authorId)
@@ -1198,6 +1274,7 @@ const handlers = {
   'skill.detail': d => {
     const sk = skills.find(x => x._id === d.id)
     if (!sk) fail(404, '技能不存在或已被删除')
+    if (isBannedUser(sk.authorId)) fail(409, '发布者账号已被封禁，该技能暂不可见')
     sk.viewCount += 1
     return {
       skill: clone(sk),
@@ -1213,6 +1290,7 @@ const handlers = {
     const sk = skills.find(x => x._id === d.id)
     if (!sk) fail(404, '技能不存在')
     if (sk.status !== 1) fail(409, '该技能已下架，无法收藏')
+    if (isBannedUser(sk.authorId)) fail(409, '发布者账号已被封禁，无法收藏该技能')
     if (sk.authorId === OPENID.me) fail(400, '不能收藏自己发布的技能')
 
     const i = favorites.findIndex(f => f._openid === OPENID.me && f.skillId === d.id)
@@ -1242,6 +1320,18 @@ const handlers = {
 
   'skill.create': d => {
     if (!me().authStatus || me().authStatus !== 2) fail(403, '请先完成校园认证')
+    // ★ B51 发布幂等键：同一次发布尝试（含网络重试）复用 clientToken，已建过则返回原技能
+    const clientToken = String(d.clientToken || '').trim().slice(0, 80)
+    if (clientToken) {
+      const dup = skills.find(x => x.authorId === OPENID.me && x.clientToken === clientToken)
+      if (dup) return { id: dup._id, duplicate: true }
+    }
+    // ★ B52：先清洗零宽字符再做非空校验（与云端同口径）
+    const title = cleanText(d.title).trim()
+    const desc = cleanText(d.desc).trim()
+    if (!title) fail(400, '请填写标题')
+    if (title.length > 30) fail(400, '标题不能超过 30 字')
+    if (!desc) fail(400, '请填写技能详情')
     // ★ 安全策略：必须带校内地点（与云端 skill.create 逐字对齐）
     const cLng = Number(d.longitude)
     const cLat = Number(d.latitude)
@@ -1249,22 +1339,29 @@ const handlers = {
     if (!campus.isInside(cLat, cLng).inside) {
       fail(400, '只能发布校内地点。校外的任务一旦出现纠纷或意外，校方无法及时处理，请重新选择校内的位置')
     }
+    // 数值边界与云端对齐（B56）
+    const price = Number(d.price)
+    if (!isFinite(price) || Math.floor(price) !== price || price < 1 || price > 999) fail(400, '时间币数需为 1~999 的整数')
+    const duration = Number(d.duration)
+    if (!isFinite(duration) || duration <= 0 || duration > 1440) fail(400, '服务时长需为 1~1440 分钟')
+    const durationInt = Math.max(1, Math.round(duration))
+    const tags = (Array.isArray(d.tags) ? d.tags : []).map(t => cleanText(t).trim()).filter(Boolean).slice(0, 5)
     // 内容安全：标题与详情是他人可见的 UGC
-    secCheck(d.title, '技能标题')
-    secCheck(d.desc, '技能详情')
+    secCheck(title, '技能标题')
+    secCheck(desc, '技能详情')
     const c = catMap[d.categoryId]
     const item = {
-      _id: rid('skill'), _openid: OPENID.me, authorId: OPENID.me,
+      _id: rid('skill'), _openid: OPENID.me, authorId: OPENID.me, clientToken,
       authorInfo: {
         nickName: me().nickName, avatarUrl: me().avatarUrl,
         creditScore: me().creditScore, creditLevel: me().creditLevel, authStatus: me().authStatus
       },
-      type: d.type || 'offer', title: d.title, desc: d.desc || '',
+      type: d.type || 'offer', title, desc,
       categoryId: d.categoryId, categoryName: c ? c.name : '其他', categoryIcon: c ? c.icon : '✨',
-      price: Number(d.price) || 1, duration: Number(d.duration) || 60,
-      images: d.images || [], tags: d.tags || [],
+      price, duration: durationInt,
+      images: d.images || [], tags,
       location: { type: 'Point', coordinates: [cLng, cLat] },
-      address: d.address || '', locationName: d.locationName || '',
+      address: cleanText(d.address || ''), locationName: cleanText(d.locationName || ''),
       status: 1, auditRemark: '', viewCount: 0, orderCount: 0, isTop: false,
       createTime: now(), updateTime: now()
     }
@@ -1277,7 +1374,23 @@ const handlers = {
     const sk = skills.find(x => x._id === d.id)
     if (!sk) fail(404, '技能不存在')
     if (sk.authorId !== OPENID.me) fail(403, '只能编辑自己发布的技能')
-    Object.assign(sk, d, { _id: sk._id, updateTime: now() })
+    const patch = Object.assign({}, d)
+    // ★ 与云端 actionUpdate 对齐：status 只允许 0/1 软切换，且当前状态必须是 0/1
+    if (patch.status !== undefined && patch.status !== null && String(patch.status) !== '') {
+      const nextStatus = Number(patch.status)
+      if (nextStatus !== 0 && nextStatus !== 1) fail(400, '技能状态参数不正确')
+      if (sk.status !== 0 && sk.status !== 1) fail(409, '该技能当前状态不支持上下架')
+      sk.status = nextStatus
+    }
+    delete patch.status
+    // ★ B52/B56：编辑同样清洗零宽字符 & 校验时长/价格边界
+    if (patch.title !== undefined) { patch.title = cleanText(patch.title).trim(); if (!patch.title) fail(400, '请填写标题'); if (patch.title.length > 30) fail(400, '标题不能超过 30 字') }
+    if (patch.desc !== undefined) { patch.desc = cleanText(patch.desc).trim(); if (!patch.desc) fail(400, '请填写技能详情') }
+    if (patch.price !== undefined) { const pr = Number(patch.price); if (!isFinite(pr) || Math.floor(pr) !== pr || pr < 1 || pr > 999) fail(400, '时间币数需为 1~999 的整数'); patch.price = pr }
+    if (patch.duration !== undefined) { const du = Number(patch.duration); if (!isFinite(du) || du <= 0 || du > 1440) fail(400, '服务时长需为 1~1440 分钟'); patch.duration = Math.max(1, Math.round(du)) }
+    if (patch.tags !== undefined) patch.tags = (Array.isArray(patch.tags) ? patch.tags : []).map(t => cleanText(t).trim()).filter(Boolean).slice(0, 5)
+    if (patch.images !== undefined) patch.images = Array.isArray(patch.images) ? patch.images.slice(0, 3) : []
+    Object.assign(sk, patch, { _id: sk._id, updateTime: now() })
     if (d.categoryId) {
       const c = catMap[d.categoryId]
       sk.categoryName = c ? c.name : '其他'
@@ -1323,9 +1436,61 @@ const handlers = {
   'order.create': d => {
     const sk = skills.find(x => x._id === d.skillId)
     if (!sk) fail(404, '技能不存在')
-    if (sk.authorId === OPENID.me) fail(409, '不能购买自己发布的服务')
     const u = me()
+    // ★ B43 幂等键：先确定买家（need=求助帖作者 / offer=当前用户），再在业务校验前查重
+    const buyerOpenid = sk.type === 'need' ? sk.authorId : OPENID.me
+    if (d.clientToken) {
+      const dup = orders.find(o => o.buyerId === buyerOpenid && o.clientToken === d.clientToken)
+      if (dup) return { orderId: dup._id, orderNo: dup.orderNo, duplicate: true }
+    }
+    // ★ B57：期望时间若为标准 'YYYY-MM-DD HH:mm' 格式，不能早于当前（按北京时间 UTC+8）；自由文本不拦
+    const expectRaw = cleanText(d.expectTime == null ? '' : d.expectTime).trim()
+    const em = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/.exec(expectRaw)
+    if (em) {
+      const at = Date.UTC(+em[1], +em[2] - 1, +em[3], +em[4] - 8, +em[5])
+      if (at < Date.now() - 60000) fail(400, '期望时间不能早于当前时间，请重新选择')
+    }
+    if (sk.status !== 1) fail(409, sk.type === 'need' ? '该求助已下架，暂时无法接单' : '该技能已下架，暂时无法下单')
+    if (isBannedUser(sk.authorId)) fail(409, sk.type === 'need' ? '求助发布者账号已被封禁，暂时无法接单' : '发布者账号已被封禁，暂时无法下单')
     if (u.authStatus !== 2) fail(403, '请先完成校园认证')
+
+    if (sk.type === 'need') {
+      /* 求助帖：作者（求助者）出时间币 = 买家；点「我能帮忙」的当前用户 = 服务者 */
+      if (sk.authorId === OPENID.me) fail(409, '不能接自己发布的求助')
+      const buyer = userMap[sk.authorId]
+      if (!buyer) fail(404, '求助发布者不存在')
+      if (buyer.authStatus !== 2) fail(403, '求助发布者尚未完成校园认证，暂不能接单')
+      if (buyer.creditScore < config.minCreditToOrder) fail(403, `求助发布者信用分低于 ${config.minCreditToOrder}，暂不能接单`)
+      if (buyer.coins < sk.price) fail(409, `求助发布者时间币不足，还差 ${sk.price - buyer.coins} 枚，暂不能接单`)
+      secCheck(d.remark, '留言')
+
+      buyer.coins -= sk.price
+      buyer.frozenCoins += sk.price
+      const orderNo = 'TB' + Date.now() + String(Math.floor(1000 + Math.random() * 9000))
+      const createdAt = now()
+      const o = mkOrder(orderNo, sk, buyer._openid, OPENID.me, 'ongoing', {
+        remark: d.remark || '', expectTime: d.expectTime || '', contact: d.contact || '',
+        clientToken: d.clientToken || '',
+        acceptTime: createdAt,
+        expireTime: null,
+        timeline: [{ status: 'ongoing', time: createdAt, remark: '帮忙者已接单，求助者时间币已冻结', operator: OPENID.me }]
+      })
+      orders.unshift(o)
+      walletLogs.unshift({
+        _id: rid('wl'), _openid: buyer._openid, type: 'freeze', amount: -sk.price,
+        balance: buyer.coins, frozen: buyer.frozenCoins,
+        orderId: o._id, orderNo, remark: '求助冻结：' + sk.title, createTime: createdAt
+      })
+      notices.unshift({
+        _id: rid('n'), _openid: buyer._openid, type: 'order', title: '有人愿意帮忙',
+        content: `${u.nickName} 愿意帮你「${sk.title}」，快去聊聊具体时间吧。`,
+        orderId: o._id, read: false, createTime: createdAt
+      })
+      return { orderId: o._id, orderNo }
+    }
+
+    /* offer：作者是服务者，当前用户是买家 */
+    if (sk.authorId === OPENID.me) fail(409, '不能购买自己发布的服务')
     if (u.creditScore < config.minCreditToOrder) fail(403, `信用分低于 ${config.minCreditToOrder}，暂不能下单`)
     if (u.coins < sk.price) fail(409, `时间币不足，还差 ${sk.price - u.coins} 枚`)
     // 内容安全：留言会被服务方看到
@@ -1335,11 +1500,12 @@ const handlers = {
     u.frozenCoins += sk.price
     const orderNo = 'TB' + Date.now() + String(Math.floor(1000 + Math.random() * 9000))
     const o = mkOrder(orderNo, sk, OPENID.me, sk.authorId, 'waiting', {
-      remark: d.remark || '', expectTime: d.expectTime || '', contact: d.contact || ''
+      remark: d.remark || '', expectTime: d.expectTime || '', contact: d.contact || '',
+      clientToken: d.clientToken || ''
     })
     orders.unshift(o)
     walletLogs.unshift({
-      _id: rid('wl'), type: 'freeze', amount: -sk.price,
+      _id: rid('wl'), _openid: OPENID.me, type: 'freeze', amount: -sk.price,
       balance: u.coins, frozen: u.frozenCoins,
       orderId: o._id, orderNo, remark: '下单冻结：' + sk.title, createTime: now()
     })
@@ -1474,7 +1640,8 @@ const handlers = {
   },
 
   'order.list': d => {
-    const role = d.role || 'buyer'
+    // ★ B54：与云端一致 —— 只有显式 'seller' 才按卖家，其余（含非法值/空）按买家
+    const role = d.role === 'seller' ? 'seller' : 'buyer'
     let list = orders.filter(o => (role === 'buyer' ? o.buyerId : o.sellerId) === OPENID.me)
     if (d.status && d.status !== 'all') {
       if (d.status === 'canceled') list = list.filter(o => ['canceled', 'closed'].indexOf(o.status) > -1)
@@ -1499,8 +1666,12 @@ const handlers = {
     return { order: withRole(o), role: isBuyer ? 'buyer' : 'seller' }
   },
 
-  'order.counts': () => {
-    const mine = orders.filter(o => o.buyerId === OPENID.me || o.sellerId === OPENID.me)
+  'order.counts': d => {
+    // ★ 可按角色统计（B14）：不传则买卖双方合并（旧口径）；我的接单要传 role:'seller'
+    const role = d && d.role
+    const mine = orders.filter(o => role === 'buyer'
+      ? o.buyerId === OPENID.me
+      : (role === 'seller' ? o.sellerId === OPENID.me : (o.buyerId === OPENID.me || o.sellerId === OPENID.me)))
     const c = { waiting: 0, ongoing: 0, confirming: 0, finished: 0, canceled: 0 }
     mine.forEach(o => {
       if (o.status === 'closed') c.canceled += 1
@@ -1512,10 +1683,22 @@ const handlers = {
   /* ================= wallet ================= */
   'wallet.info': () => {
     const u = me()
+    // ★ B38：近 7 天（含今天，本地日期）只统计真正收入 income/bonus；解冻/退回不算收入
+    const sinceTs = startOfTodayTs() - 6 * 86400000
+    let income7d = 0
+    let expense7d = 0
+    walletLogs.forEach(l => {
+      if (l._openid && l._openid !== OPENID.me) return
+      const ts = new Date(l.createTime).getTime()
+      if (!(ts >= sinceTs)) return
+      const amt = Math.abs(Number(l.amount) || 0)
+      if (l.type === 'income' || l.type === 'bonus') income7d += amt
+      else if (l.type === 'expense' || l.type === 'settle') expense7d += amt
+    })
     return {
       coins: u.coins, frozenCoins: u.frozenCoins,
       totalEarned: u.totalEarned, totalSpent: u.totalSpent,
-      income7d: 6, expense7d: 3
+      income7d, expense7d
     }
   },
 
@@ -1531,27 +1714,44 @@ const handlers = {
   },
 
   'wallet.stats': () => {
-    // ★ 用固定值而不是随机数：下拉刷新时柱图数字不能跳动，
-    //   否则答辩演示时每次刷新都变，看起来像 bug。
-    const income = [0, 2, 0, 3, 1, 0, 2]
-    const expense = [1, 0, 2, 0, 0, 2, 1]
-    const trend = []
+    /*
+     * ★ B38：与云端 wallet.stats 同口径 —— trend 按近 7 天（含今天，本地日期）
+     *   归集真正收入（income/bonus）与支出（expense/settle）；unfreeze/refund 不计。
+     *   不再用写死的假数据，但完全由当前流水决定 → 同一份数据每次结果稳定、不随机。
+     */
+    const today = new Date()
+    today.setHours(0, 0, 0, 0)
+    const days = []
     for (let i = 6; i >= 0; i--) {
-      const d = new Date(Date.now() - i * 86400000)
-      const key = `${d.getMonth() + 1}/${d.getDate()}`
-      const idx = 6 - i
-      trend.push({ date: key, income: income[idx], expense: expense[idx] })
+      const d = new Date(today.getTime() - i * 86400000)
+      days.push({ date: `${d.getMonth() + 1}/${d.getDate()}`, income: 0, expense: 0 })
     }
-    return {
-      trend,
-      byCategory: [
-        { name: '技能教学', value: 8 },
-        { name: '学业辅导', value: 5 },
-        { name: '摄影修图', value: 4 },
-        { name: '电脑技术', value: 3 },
-        { name: '运动健身', value: 2 }
-      ]
-    }
+    const sinceTs = today.getTime() - 6 * 86400000
+    walletLogs.forEach(l => {
+      if (l._openid && l._openid !== OPENID.me) return
+      const t = new Date(l.createTime)
+      if (isNaN(t.getTime()) || t.getTime() < sinceTs) return
+      const slot = days.find(x => {
+        const d = new Date(t.getTime())
+        return `${d.getMonth() + 1}/${d.getDate()}` === x.date
+      })
+      if (!slot) return
+      const amt = Math.abs(Number(l.amount) || 0)
+      if (l.type === 'income' || l.type === 'bonus') slot.income += amt
+      else if (l.type === 'expense' || l.type === 'settle') slot.expense += amt
+    })
+    // byCategory：我作为买家的已完成订单，按技能分类汇总支出（与云端一致，稳定可复算）
+    const catMap = {}
+    orders.forEach(o => {
+      if (o.buyerId !== OPENID.me || o.status !== 'finished') return
+      const name = (o.skillSnapshot && o.skillSnapshot.categoryName) || '其他'
+      catMap[name] = (catMap[name] || 0) + (Math.abs(Number(o.amount) || 0))
+    })
+    const byCategory = Object.keys(catMap)
+      .map(name => ({ name, value: catMap[name] }))
+      .sort((a, b) => b.value - a.value)
+      .slice(0, 8)
+    return { trend: days, byCategory }
   },
 
   /* ================= user ================= */
@@ -1564,6 +1764,8 @@ const handlers = {
     pool.sort((a, b) => (Number(b.totalEarned) || 0) - (Number(a.totalEarned) || 0))
     const list = pool.slice(0, limit).map((u, i) => ({
       rank: i + 1,
+      // ★ B18：带 openid 供排行榜点进对方主页（home?openid=...）；仍不返回 _openid 字段
+      openid: u._openid,
       nickName: maskName(u.nickName),
       avatarUrl: u.avatarUrl || '',
       totalEarned: Number(u.totalEarned) || 0,
@@ -1591,7 +1793,7 @@ const handlers = {
   'user.appealCreate': d => {
     const type = String(d.type || '')
     if (['credit', 'skill'].indexOf(type) < 0) fail(400, '申诉类型不正确')
-    const reason = String(d.reason == null ? '' : d.reason).trim()
+    const reason = cleanText(d.reason == null ? '' : d.reason).trim().slice(0, 200)
     if (!reason) fail(400, '请填写申诉理由')
     secCheck(reason, '申诉理由')
 
@@ -1617,7 +1819,8 @@ const handlers = {
       restore = { scoreChange: 0, prevStatus: 1 }
     }
 
-    if (createTime && (Date.now() - createTime) / 86400000 > 7) fail(409, '已超过 7 天申诉期，无法再申诉')
+    // ★ B55：7×24 小时窗口（毫秒差），与云端/前端统一
+    if (createTime && Date.now() - createTime > 7 * 86400000) fail(409, '已超过 7 天申诉期，无法再申诉')
     if (appeals.some(x => x._openid === OPENID.me && x.type === type && x.targetId === d.targetId && x.status === 0)) {
       fail(409, '你已就这条记录提交过申诉，正在处理中')
     }
@@ -1699,7 +1902,8 @@ const handlers = {
     return {
       user: pub,
       skills: clone(skills.filter(x => x.authorId === openid && x.status === 1).slice(0, 6)),
-      reviews: clone(reviews.filter(r => r.toId === openid).slice(0, 3)),
+      // 被举报核实成立而隐藏的评价不再出现在他人主页（与云端 / user.reviews 同口径）
+      reviews: clone(reviews.filter(r => r.toId === openid && !r.hidden).slice(0, 3)),
       stats: clone(u.stats)
     }
   },
@@ -1728,7 +1932,18 @@ const handlers = {
     // 过滤被隐藏的评价（与云端 _.neq(true) 同口径）
     const list = reviews.filter(r => !r.hidden && (role === 'received' ? r.toId : r.fromId) === openid)
       .slice().sort((a, b) => new Date(b.createTime) - new Date(a.createTime))
-    return paginate(list, d.page, d.size)
+    const res = paginate(list, d.page, d.size)
+    if (role === 'received') {
+      /*
+       * ★ B39：综合评分按**全部未隐藏的收到评价**加权，而不是只看当前页。
+       *   与云端 user.reviews 同口径：返回 res.avgScore / res.scoreCount；
+       *   sent 不返回这两个字段，筛选/排序/分页不变。
+       */
+      const { weightedRating } = require('./credit')
+      res.avgScore = weightedRating(list)
+      res.scoreCount = list.length
+    }
+    return res
   },
 
   'user.reviewCreate': d => {
@@ -1739,8 +1954,10 @@ const handlers = {
     if (!isBuyer && o.sellerId !== OPENID.me) fail(403, '无权评价该订单')
     if (isBuyer && o.isRatedBuyer) fail(409, '你已经评价过了')
     if (!isBuyer && o.isRatedSeller) fail(409, '你已经评价过了')
+    // ★ B52：评价内容清洗零宽字符
+    const reviewContent = cleanText(d.content == null ? '' : d.content).trim()
     // 内容安全：评价挂在对方主页上
-    secCheck(d.content, '评价内容')
+    secCheck(reviewContent, '评价内容')
 
     const toId = isBuyer ? o.sellerId : o.buyerId
     const fromInfo = isBuyer ? o.buyerInfo : o.sellerInfo
@@ -1750,7 +1967,7 @@ const handlers = {
       fromId: OPENID.me, fromInfo: clone(fromInfo),
       toId, toInfo: clone(toInfo),
       role: isBuyer ? 'buyer' : 'seller',
-      score: Number(d.score) || 5, tags: d.tags || [], content: d.content || '',
+      score: Number(d.score) || 5, tags: d.tags || [], content: reviewContent,
       anonymous: !!d.anonymous, reply: null, createTime: now()
     })
     if (isBuyer) { o.isRatedBuyer = true; o.buyerScore = Number(d.score) || 5 }
@@ -1828,15 +2045,19 @@ const handlers = {
     const c = chats.find(x => x._id === d.chatId)
     if (!c) fail(404, '会话不存在')
     if (c.members.indexOf(OPENID.me) < 0) fail(403, '你不在该会话中')
+    // ★ B52：文本消息清洗零宽字符后再判空（与云端同口径）
+    const content = cleanText(d.content)
+    if ((d.type || 'text') === 'text' && !content.trim()) fail(400, '消息内容不能为空')
+    if (content.length > 1000) fail(400, '消息内容不能超过 1000 字')
     // 内容安全：只检文本 —— 图片走另一套接口，本项目未接入
-    if ((d.type || 'text') === 'text') secCheck(d.content, '消息')
+    if ((d.type || 'text') === 'text') secCheck(content, '消息')
     const m = {
       _id: rid('m'), _openid: OPENID.me, chatId: d.chatId,
       fromId: OPENID.me, toId: d.toId, type: d.type || 'text',
-      content: d.content, read: false, createTime: now()
+      content: content.trim(), read: false, createTime: now()
     }
     messages.push(m)
-    c.lastMsg = d.type === 'image' ? '[图片]' : d.content
+    c.lastMsg = d.type === 'image' ? '[图片]' : content.trim()
     c.lastMsgType = d.type || 'text'
     c.lastTime = now()
     c.updateTime = now()
@@ -1854,7 +2075,8 @@ const handlers = {
 
   'message.unreadTotal': () => ({
     chat: chats.reduce((n, c) => n + ((c.unread && c.unread[OPENID.me]) || 0), 0),
-    notice: notices.filter(n => !n.read).length
+    // ★ B26：通知未读数只算当前用户自己的（原来把别人的未读通知也数进来了）
+    notice: notices.filter(n => n._openid === OPENID.me && !n.read).length
   }),
 
   'message.notices': d => {
@@ -1992,11 +2214,13 @@ const handlers = {
     return paginate(list, d.page, d.size)
   },
   'admin.handleAppeal': d => {
+    const admin = me()
     const a = appeals.find(x => x._id === d.id)
     if (!a) fail(404, '申诉不存在')
     if (Number(a.status) !== 0) return { ok: true, undo: { handled: false, note: '已结案' } }
     const result = Number(d.result)
     if (result !== 1 && result !== 2) fail(400, '处理结果只能是 1（成立）或 2（驳回）')
+    const remark = d.remark ? String(d.remark).slice(0, 200) : ''
 
     let undo = { handled: false, kind: a.type, note: '' }
     if (result === 1) {
@@ -2006,19 +2230,16 @@ const handlers = {
         if (back > 0) {
           const u = userMap[a._openid]
           if (u) {
-            const base = Number.isFinite(u.creditScore) ? u.creditScore : 100
-            u.creditScore = Math.min(150, base + back)
-            creditLogs.unshift({
-              _id: rid('cl'), _openid: a._openid, change: back, score: u.creditScore,
-              reason: 'appeal_ok', reasonText: '申诉成立，信用分已恢复', orderId: '', createTime: now()
-            })
+            // ★ B46：复用 addCredit（与云端 changeCredit 同口径：分数 clamp 0~150 + 重算 creditLevel）
+            addCredit(a._openid, back, 'appeal_ok', '申诉成立，信用分已恢复', '')
           }
           undo = { handled: true, kind: 'credit', note: '信用分已加回 ' + back }
         }
       } else if (a.type === 'skill') {
         const sk = skills.find(x => x._id === a.targetId)
-        if (sk && Number(sk.status) !== 1) {
-          sk.status = 1
+        const want = Number(restore.prevStatus) || 1
+        if (sk && Number(sk.status) !== want) {
+          sk.status = want
           sk.updateTime = now()
           notices.unshift({
             _id: rid('n'), _openid: sk.authorId || sk._openid, type: 'system',
@@ -2032,22 +2253,29 @@ const handlers = {
     }
 
     a.status = result
-    a.handleRemark = String(d.remark || '').slice(0, 200)
-    a.handlerId = OPENID.me
+    a.handleRemark = remark
+    a.handlerId = admin._openid
     a.handleTime = now()
     a.undo = undo.handled ? undo.kind : ''
+    // ★ B42/B46：通知 type='appeal'；正文与云端一致带上处理备注
     notices.unshift({
       _id: rid('n'), _openid: a._openid, type: 'appeal',
       title: result === 1 ? '申诉已成立' : '申诉未成立',
       content: result === 1
-        ? '你提交的申诉已核实成立，我们已撤销相应处置。'
-        : '你提交的申诉经核实未予成立。',
+        ? '你提交的申诉已核实成立，我们已撤销相应处置' + (remark ? '：' + remark : '。')
+        : '你提交的申诉经核实未予成立' + (remark ? '：' + remark : '。'),
       orderId: '', read: false, createTime: now()
     })
     return { ok: true, undo }
   },
 
-  'admin.check': () => ({ isAdmin: me().role === 'admin' || me().role === 'debugger', isDebugger: me().role === 'debugger', role: me().role }),
+  // ★ B46：与云端一致 —— 被封禁的账号（含被禁管理员）不再算管理员
+  'admin.check': () => {
+    const u = me() || {}
+    const active = Number(u.status) !== 0
+    const role = u.role || 'user'
+    return { isAdmin: active && (role === 'admin' || role === 'debugger'), isDebugger: active && role === 'debugger', role }
+  },
 
   'admin.stats': d => {
     const range = [7, 14, 30].indexOf(Number(d && d.range)) > -1 ? Number(d.range) : 7
@@ -2149,7 +2377,12 @@ const handlers = {
     let list = users.slice()
     if (d.keyword) {
       const k = String(d.keyword).toLowerCase()
-      list = list.filter(u => u.nickName.toLowerCase().indexOf(k) > -1 || String(u.studentNo).indexOf(k) > -1)
+      // ★ B33：与云端一致，关键字同时匹配昵称 / 学号 / openid
+      list = list.filter(u =>
+        String(u.nickName || '').toLowerCase().indexOf(k) > -1 ||
+        String(u.studentNo || '').toLowerCase().indexOf(k) > -1 ||
+        String(u._openid || '').toLowerCase().indexOf(k) > -1
+      )
     }
     if (d.authStatus !== undefined && d.authStatus !== null && d.authStatus !== '') list = list.filter(u => u.authStatus === Number(d.authStatus))
     if (d.status !== undefined && d.status !== null && d.status !== '') list = list.filter(u => u.status === Number(d.status))
@@ -2157,15 +2390,26 @@ const handlers = {
   },
 
   'admin.auditUser': d => {
-    const u = users.find(x => x._openid === d.userId || x._id === d.userId)
-    if (!u) fail(404, '用户不存在')
-    u.authStatus = d.pass ? 2 : 3
-    u.authRemark = d.remark || ''
+    const u = mockFindUser(d.userId)
+    // ★ B46：与云端 admin.auditUser 对齐 —— 同结论幂等；驳回也发通知
+    const pass = !!d.pass
+    const nextStatus = pass ? 2 : 3
+    const remark = d.remark ? String(d.remark).slice(0, 200) : ''
+    if (u.authStatus === nextStatus) return { ok: true }
+    u.authStatus = nextStatus
+    u.authRemark = pass ? '' : remark
     u.authTime = now()
-    if (d.pass) {
+    u.updateTime = now()
+    if (pass) {
       notices.unshift({
         _id: rid('n'), _openid: u._openid, type: 'audit', title: '校园认证已通过',
         content: '你的校园认证资料已通过审核，现在可以发布技能和下单了。',
+        orderId: '', read: false, createTime: now()
+      })
+    } else {
+      notices.unshift({
+        _id: rid('n'), _openid: u._openid, type: 'audit', title: '校园认证未通过',
+        content: `你的校园认证资料未通过审核${remark ? '：' + remark : ''}，请修改后重新提交。`,
         orderId: '', read: false, createTime: now()
       })
     }
@@ -2173,46 +2417,105 @@ const handlers = {
   },
 
   'admin.setUserStatus': d => {
-    const u = users.find(x => x._openid === d.userId || x._id === d.userId)
-    if (!u) fail(404, '用户不存在')
-    u.status = Number(d.status)
+    const admin = me()
+    const u = mockFindUser(d.userId)
+    const status = Number(d.status) === 0 ? 0 : 1
+    // ★ B46：与云端同一套身份保护
+    if (status === 0 && u._openid === admin._openid) fail(409, '不能封禁自己')
+    if (status === 0 && u.role === 'debugger' && !isMockDebugger()) fail(403, '无管理员权限')
+    if (status === 0 && (u.role === 'admin' || u.role === 'debugger') && !isMockDebugger()) fail(409, '不能封禁管理员账号')
+    u.status = status
+    u.updateTime = now()
+    if (status === 0) {
+      notices.unshift({
+        _id: rid('n'), _openid: u._openid, type: 'system', title: '账号已被封禁',
+        content: '你的账号因违规行为已被暂时封禁，如有疑问请联系管理员。',
+        orderId: '', read: false, createTime: now()
+      })
+    }
     return { ok: true }
   },
 
   'admin.setUserRole': d => {
-    const u = users.find(x => x._openid === d.userId || x._id === d.userId)
-    if (!u) fail(404, '用户不存在')
+    const admin = me()
+    const u = mockFindUser(d.userId)
     // 与云端 admin.setUserRole 同一套规则：调试员的授予/撤销只有调试员能做
-  const wanted = ['user', 'admin', 'debugger'].indexOf(d.role) >= 0 ? d.role : 'user'
-  if ((wanted === 'debugger' || u.role === 'debugger') && !isMockDebugger()) fail(403, '无管理员权限')
-  u.role = wanted
+    const wanted = ['user', 'admin', 'debugger'].indexOf(d.role) >= 0 ? d.role : 'user'
+    if ((wanted === 'debugger' || u.role === 'debugger') && !isMockDebugger()) fail(403, '无管理员权限')
+    // ★ B46：不能取消自己的管理员身份（与云端一致）
+    if (wanted === 'user' && u._openid === admin._openid) fail(409, '不能取消自己的管理员身份')
+    u.role = wanted
+    u.updateTime = now()
     return { ok: true }
   },
 
   'admin.adjustCoins': d => {
-    const u = users.find(x => x._openid === d.userId || x._id === d.userId)
-    if (!u) fail(404, '用户不存在')
-    const amount = Number(d.amount) || 0
+    const admin = me()
+    // ★ B46：先校验金额（云端顺序：金额断言 → 找用户），非 0 有限数字才允许
+    const amount = Number(d.amount)
+    if (!Number.isFinite(amount) || amount === 0 || !Number.isInteger(amount)) fail(400, '调整数量必须是非 0 整数')
+    const u = mockFindUser(d.userId)
     if (u.coins + amount < 0) fail(409, '调整后余额不能为负')
+    const remark = d.remark ? String(d.remark).slice(0, 100) : '管理员调整'
     u.coins += amount
+    u.updateTime = now()
     walletLogs.unshift({
       _id: rid('wl'), _openid: u._openid, type: 'admin', amount,
       balance: u.coins, frozen: u.frozenCoins, orderId: '', orderNo: '',
-      remark: d.remark || '管理员调整', createTime: now()
+      remark: `${remark}（操作人 ${admin.nickName || admin._openid}）`, createTime: now()
+    })
+    // ★ B46：云端调币后会发系统通知；mock 原来漏了
+    notices.unshift({
+      _id: rid('n'), _openid: u._openid, type: 'system', title: '时间币已调整',
+      content: `管理员${amount > 0 ? '增加' : '扣除'}了 ${Math.abs(amount)} 枚时间币：${remark}`,
+      orderId: '', read: false, createTime: now()
     })
     return { ok: true }
   },
 
-  'admin.categories': () => ({ list: clone(categories.slice().sort((a, b) => a.sort - b.sort)) }),
+  // ★ B35：分类技能数由当前 skills 实时精确统计（不再受前端单页 50 条限制）
+  'admin.categories': () => ({
+    list: clone(categories.slice().sort((a, b) => a.sort - b.sort).map(c => Object.assign({}, c, {
+      skillCount: skills.filter(s => s.categoryId === c._id).length
+    })))
+  }),
 
   'admin.saveCategory': d => {
+    // ★ B46：与云端一致 —— 名称必填且 ≤10 字；未传字段保留旧值；新分类 status 显式 0 也要生效
+    const name = d.name ? String(d.name).trim() : ''
+    if (!name) fail(400, '请填写分类名称')
+    if (name.length > 10) fail(400, '分类名称不超过 10 字')
+    const sortOf = (v, dft) => {
+      if (v === undefined || v === null || v === '') return dft
+      const n = Number(v)
+      return Number.isFinite(n) ? n : dft
+    }
     if (d._id) {
       const c = categories.find(x => x._id === d._id)
       if (!c) fail(404, '分类不存在')
-      Object.assign(c, { name: d.name, icon: d.icon, sort: Number(d.sort) || 99, status: d.status === undefined ? c.status : Number(d.status) })
+      const icon = d.icon === undefined ? (c.icon || '✨') : (d.icon || '✨')
+      const sort = d.sort === undefined ? (c.sort == null ? 99 : c.sort) : sortOf(d.sort, 99)
+      const status = d.status === undefined ? c.status : Number(d.status)
+      Object.assign(c, { name, icon, sort, status, updateTime: now() })
+      /*
+       * ★ B34：分类改名 / 换图标后同步该分类下所有技能的冗余快照。
+       *   与云端一致：只改 categoryName / categoryIcon，不碰其他字段。
+       */
+      skills.forEach(s => {
+        if (s.categoryId === c._id) {
+          s.categoryName = name
+          s.categoryIcon = icon
+        }
+      })
       return { id: c._id }
     }
-    const c = { _id: rid('c'), name: d.name, icon: d.icon || '✨', sort: Number(d.sort) || 99, status: 1 }
+    const c = {
+      _id: rid('c'), name,
+      icon: d.icon === undefined ? '✨' : (d.icon || '✨'),
+      sort: sortOf(d.sort, 99),
+      status: d.status === undefined ? 1 : Number(d.status),
+      createTime: now()
+    }
     categories.push(c)
     return { id: c._id }
   },
@@ -2240,7 +2543,10 @@ const handlers = {
   'admin.auditSkill': d => {
     const sk = skills.find(x => x._id === d.id)
     if (!sk) fail(404, '技能不存在')
-    sk.status = Number(d.status)
+    const status = Number(d.status)
+    if ([0, 1, 2, 3, 4].indexOf(status) < 0) fail(400, '非法的技能状态')
+    const prevStatus = Number(sk.status)
+    sk.status = status
     // remark 传了才更新（与 admin 云函数保持一致）：
     // 否则「只切置顶」会把原有的违规下架原因清空
     if (d.remark !== undefined) sk.auditRemark = String(d.remark || '')
@@ -2248,18 +2554,36 @@ const handlers = {
     //   这里不处理的话离线模式点置顶会「没反应」
     if (d.isTop !== undefined) sk.isTop = !!d.isTop
     sk.updateTime = now()
+    // ★ B46：违规下架（3）且此前不是 3 时通知作者（与云端一致，幂等不重复发）
+    if (status === 3 && prevStatus !== 3) {
+      notices.unshift({
+        _id: rid('n'), _openid: sk.authorId || sk._openid, type: 'system', title: '技能已被下架',
+        content: `你的技能「${sk.title}」因违规已被下架${sk.auditRemark ? '：' + sk.auditRemark : ''}。`,
+        orderId: '', read: false, createTime: now()
+      })
+    }
     return { ok: true }
   },
 
   'admin.orders': d => {
     let list = orders.slice()
     if (d.status && d.status !== 'all') list = list.filter(x => x.status === d.status)
+    if (d.orderNo) {
+      const no = String(d.orderNo).trim().toLowerCase()
+      list = list.filter(x => String(x.orderNo || '').toLowerCase().indexOf(no) > -1)
+    }
     if (d.keyword) {
       const k = String(d.keyword).toLowerCase()
       list = list.filter(x => x.orderNo.toLowerCase().indexOf(k) > -1 || x.skillSnapshot.title.toLowerCase().indexOf(k) > -1)
     }
     list.sort((a, b) => new Date(b.createTime) - new Date(a.createTime))
-    return paginate(list, d.page, d.size)
+    const res = paginate(list, d.page, d.size)
+    // ★ B46：与云端一致，把买卖双方昵称提到顶层（原始快照保留）
+    res.list = res.list.map(o => Object.assign({}, o, {
+      buyerNickName: (o.buyerInfo && o.buyerInfo.nickName) || '',
+      sellerNickName: (o.sellerInfo && o.sellerInfo.nickName) || ''
+    }))
+    return res
   },
 
   'admin.reports': d => {
@@ -2270,21 +2594,27 @@ const handlers = {
   },
 
   'admin.handleReport': d => {
+    const admin = me()
     const r = reports.find(x => x._id === d.id)
     if (!r) fail(404, '举报不存在')
-    const result = Number(d.result)
     // ★ 与云端对齐①：幂等 —— 已处理过的举报再次处理不再重复扣分、不再重复发通知。
     //   必须幂等：每调一次就 addCredit(-10) 一次的话，重复点击会把被举报人扣到 0 分。
-    if (r.status === 1 || r.status === 2) {
-      if (d.remark) r.handleRemark = d.remark
-      return { ok: true }
-    }
+    if (Number(r.status) !== 0) return { ok: true }
+    const result = Number(d.result)
+    if (result !== 1 && result !== 2) fail(400, '处理结果只能是 1（成立）或 2（驳回）')
+    const remark = d.remark ? String(d.remark).slice(0, 200) : ''
+
+    // ★ B46：核实成立时必须真正处置被举报内容（与云端 takeDownReported 同口径）
+    let takeDown = { handled: false, note: '' }
+    if (result === 1) takeDown = mockTakeDownReported(r, remark || r.reason)
+
     r.status = result
-    r.handleRemark = d.remark || ''
-    r.handlerId = OPENID.me
+    r.handleRemark = remark
+    r.handlerId = admin._openid
     r.handleTime = now()
+    r.takeDown = takeDown.handled ? takeDown.kind : ''
     if (result === 1) {
-      addCredit(r.targetUserId, -10, 'report_valid', '举报核实成立', '')
+      if (r.targetUserId) addCredit(r.targetUserId, -10, 'report_valid', '举报核实成立', '')
       notices.unshift({
         _id: rid('n'), _openid: r._openid, type: 'report', title: '举报已处理',
         content: `你提交的举报「${r.reason}」已核实成立，我们已对被举报方做出处理。感谢你的监督！`,
@@ -2294,22 +2624,44 @@ const handlers = {
       // ★ 与云端对齐②：驳回也要通知举报人 ——
       //   驳回也必须发通知：只通知「成立」的话，举报人会永远等不到结果。
       notices.unshift({
-        _id: rid('n'), _openid: r._openid, type: 'report', title: '举报已处理',
-        content: `你提交的举报「${r.reason}」经核实未予采纳，感谢你的监督。`,
+        _id: rid('n'), _openid: r._openid, type: 'report', title: '举报处理结果',
+        content: `你提交的举报「${r.reason}」经核实未予成立${remark ? '：' + remark : ''}。感谢你的监督！`,
         orderId: '', read: false, createTime: now()
       })
     }
-    return { ok: true }
+    return { ok: true, takeDown }
   },
 
   'admin.banners': () => ({ list: clone(banners.slice().sort((a, b) => a.sort - b.sort)) }),
   'admin.saveBanner': d => {
+    // ★ B31/B46：与云端 saveBanner 对齐 —— 0 排序保留；未传字段沿用旧值；新/编辑都尊重 status（含 0 停用）
+    const sortOf = (v, dft) => {
+      if (v === undefined || v === null || v === '') return dft
+      const n = Number(v)
+      return Number.isFinite(n) ? n : dft
+    }
     if (d._id) {
       const b = banners.find(x => x._id === d._id)
-      if (b) Object.assign(b, d)
+      if (!b) fail(404, '轮播图不存在')
+      const patch = {
+        image: d.image === undefined ? (b.image || '') : (d.image || ''),
+        title: d.title === undefined ? (b.title || '') : String(d.title).slice(0, 40),
+        link: d.link === undefined ? (b.link || '') : bannerLinkOf(d.link),
+        sort: d.sort === undefined ? (b.sort == null ? 99 : b.sort) : sortOf(d.sort, 99),
+        status: d.status === undefined ? (b.status == null ? 1 : b.status) : Number(d.status),
+        updateTime: now()
+      }
+      Object.assign(b, patch)
       return { id: d._id }
     }
-    const b = { _id: rid('b'), image: d.image || '', title: d.title || '', link: d.link || '', sort: Number(d.sort) || 99, status: 1 }
+    const b = {
+      _id: rid('b'), image: d.image || '',
+      title: d.title ? String(d.title).slice(0, 40) : '',
+      link: bannerLinkOf(d.link),
+      sort: sortOf(d.sort, 99),
+      status: d.status === undefined ? 1 : Number(d.status),
+      createTime: now(), updateTime: now()
+    }
     banners.push(b)
     return { id: b._id }
   },
@@ -2319,7 +2671,42 @@ const handlers = {
     return { ok: true }
   },
   'admin.config': () => clone(config),
-  'admin.saveConfig': d => { Object.assign(config, d, { _id: 'global' }); return { ok: true } }
+  'admin.saveConfig': d => {
+    /*
+     * ★ B46：与云端 saveConfig 对齐 —— 白名单 + 数值兜底 + 部分更新。
+     *   原来 Object.assign(config, d) 会把未知字段/非法数值/`_id` 直接写进配置；
+     *   例如只改 registerBonus 不会保留旧值兜底，传 hacked 字段也会落库。
+     */
+    const cur = config || {}
+    const num = (v, dft) => {
+      if (v === null || v === undefined) return dft
+      if (typeof v === 'string' && v.trim() === '') return dft
+      const n = Number(v)
+      return Number.isFinite(n) && n >= 0 ? n : dft
+    }
+    const data = {
+      registerBonus: num(d.registerBonus, cur.registerBonus),
+      orderExpireHours: num(d.orderExpireHours, cur.orderExpireHours),
+      confirmExpireHours: num(d.confirmExpireHours, cur.confirmExpireHours),
+      minCreditToOrder: num(d.minCreditToOrder, cur.minCreditToOrder),
+      serviceFee: num(d.serviceFee, cur.serviceFee),
+      hotCategories: Array.isArray(d.hotCategories) ? d.hotCategories.slice(0, 20) : (cur.hotCategories || []),
+      aboutUs: typeof d.aboutUs === 'string' ? d.aboutUs.slice(0, 2000) : (cur.aboutUs || ''),
+      subscribeTemplates: (d.subscribeTemplates &&
+        typeof d.subscribeTemplates === 'object' &&
+        !Array.isArray(d.subscribeTemplates))
+        ? Object.assign({}, cur.subscribeTemplates || {}, d.subscribeTemplates)
+        : (cur.subscribeTemplates || {}),
+      updateTime: now()
+    }
+    Object.keys(cur).forEach(k => {
+      if (k === '_id' || k === 'updateTime') return
+      if (data[k] === undefined) data[k] = cur[k]
+    })
+    Object.keys(cur).forEach(k => { if (k !== '_id') delete cur[k] })
+    Object.assign(cur, data, { _id: 'global' })
+    return { ok: true }
+  }
 }
 
 /** 内部：退回冻结的时间币 */
@@ -2333,6 +2720,50 @@ function refund(o) {
     balance: buyer.coins, frozen: buyer.frozenCoins,
     orderId: o._id, orderNo: o.orderNo, remark: '订单取消，时间币退回', createTime: now()
   })
+}
+
+/**
+ * 内部：举报核实成立时处置被举报内容（B46，对齐云端 takeDownReported）
+ *   skill → 违规下架 status=3 + 通知作者；review → hidden=true + 通知评价作者；
+ *   user/order → 不做自动处置（封禁留给管理员判断）。
+ */
+function mockTakeDownReported(r, why) {
+  const reason = why || r.reason || '举报核实成立'
+  if (r.targetType === 'skill') {
+    const sk = skills.find(x => x._id === r.targetId)
+    if (!sk) return { handled: false, kind: 'skill', note: '技能已不存在，无需下架' }
+    if (Number(sk.status) === 3) return { handled: false, kind: 'skill', note: '技能已是下架状态' }
+    sk.status = 3
+    sk.auditRemark = reason
+    sk.updateTime = now()
+    notices.unshift({
+      _id: rid('n'), _openid: sk.authorId || sk._openid, type: 'system', title: '技能已被下架',
+      content: `你的技能「${sk.title}」因举报核实成立已被下架：${reason}`,
+      orderId: '', read: false, createTime: now()
+    })
+    return { handled: true, kind: 'skill', note: '技能已下架' }
+  }
+  if (r.targetType === 'review') {
+    const rv = reviews.find(x => x._id === r.targetId)
+    if (!rv) return { handled: false, kind: 'review', note: '评价已不存在，无需隐藏' }
+    if (rv.hidden) return { handled: false, kind: 'review', note: '评价已是隐藏状态' }
+    rv.hidden = true
+    rv.hiddenReason = reason
+    rv.hiddenTime = now()
+    notices.unshift({
+      _id: rid('n'), _openid: rv.fromId, type: 'system', title: '评价已被隐藏',
+      content: `你的一条评价因举报核实成立已被隐藏：${reason}`,
+      orderId: '', read: false, createTime: now()
+    })
+    return { handled: true, kind: 'review', note: '评价已隐藏' }
+  }
+  return {
+    handled: false,
+    kind: r.targetType,
+    note: r.targetType === 'user'
+      ? '用户类举报不做自动处置（封禁比扣分重，留给管理员判断）'
+      : '该类型不需要处置'
+  }
 }
 
 /** 内部：信用分变动 */
@@ -2370,6 +2801,16 @@ async function dispatch(name, data) {
   const fn = handlers[key]
   if (!fn) {
     throw new MockError(400, `[离线模拟] 未实现的接口 ${key}，请在 utils/mock.js 中补充，或配置真实云环境`)
+  }
+  /*
+   * ★ B46：与云端一致 —— 除 admin.check（谁都能看是否管理员）与 debugInfo（仅调试员）外，
+   *   所有 admin.* 都必须由管理员/调试员调用。原先 mock 没有任何 admin 守卫，
+   *   普通用户在离线演示里也能调用 setUserStatus / setUserRole 把自己「封了」或「降权」。
+   */
+  if (name === 'admin' && data.action !== 'check' && data.action !== 'debugInfo') {
+    const actor = me()
+    if (actor && Number(actor.status) === 0) fail(403, '账号已被封禁，如有疑问请联系管理员')
+    if (!isMockManager()) fail(403, '无管理员权限')
   }
   // 模拟网络延迟，便于观察 loading 态
   await new Promise(r => setTimeout(r, 120 + Math.floor(Math.random() * 180)))

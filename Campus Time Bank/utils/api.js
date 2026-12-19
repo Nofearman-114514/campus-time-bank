@@ -61,6 +61,8 @@ const login = {
   updateProfile: p => call('login', 'updateProfile', p),
   /** 提交校园认证 → { authStatus } */
   submitCampusAuth: p => call('login', 'submitCampusAuth', p),
+  /** 撤回审核中的校园认证 → { authStatus: 0 }（保留已填资料，可重新提交） */
+  withdrawCampusAuth: p => call('login', 'withdrawCampusAuth', p),
   /** 绑定手机号（getPhoneNumber 的 code）→ { phone } */
   bindPhone: p => call('login', 'bindPhone', p),
   /** 查看他人公开资料 → { user } */

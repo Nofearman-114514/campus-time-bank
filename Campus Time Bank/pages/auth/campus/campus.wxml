@@ -66,7 +66,7 @@
       <text class="status-card__desc">审核结果会通过系统通知告知你</text>
 
       <view class="status-card__ops">
-        <view class="btn btn--sm btn--ghost" bindtap="onWithdraw">撤回并重新填写</view>
+        <view class="btn btn--sm btn--ghost {{withdrawing ? 'is-disabled' : ''}}" bindtap="onWithdraw">{{withdrawing ? '撤回中…' : '撤回并重新填写'}}</view>
       </view>
     </view>
 

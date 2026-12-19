@@ -3,11 +3,21 @@
 
   <loading-skeleton wx:if="{{loading}}" type="detail" />
 
+  <!-- 加载失败（F-11）：错误态 + 重试，禁止提交 -->
+  <empty
+    wx:elif="{{loadError}}"
+    icon="😵"
+    text="技能信息加载失败"
+    desc="{{loadErrorText || '网络不太稳定，点一下重新加载'}}"
+    btn="重新加载"
+    bindaction="onRetryLoad"
+  />
+
   <block wx:else>
     <view class="page-body page-body--has-bar">
 
       <!-- 信用分警告卡（醒目，且禁止提交） -->
-      <view wx:if="{{creditBlocked}}" class="alert">
+      <view wx:if="{{creditBlocked && !isNeed}}" class="alert">
         <text class="alert__icon">⚠️</text>
         <view class="flex-1 col">
           <text class="alert__title">信用分不足，暂时不能下单</text>
@@ -35,35 +45,51 @@
               <text class="tag tag--info">{{skill.categoryName || '未分类'}}</text>
               <text class="tag">{{durationText}}</text>
             </view>
-            <text class="sv-author">服务者：{{author.nickName || '同学'}}</text>
+            <text class="sv-author">{{isNeed ? '求助者' : '服务者'}}：{{author.nickName || '同学'}}</text>
           </view>
         </view>
       </view>
 
       <!-- 2. 时间币结算卡（重点） -->
-      <view class="card settle {{enough ? '' : 'settle--bad'}}">
+      <view class="card settle {{(enough || isNeed) ? '' : 'settle--bad'}}">
         <view class="settle__row">
-          <text class="settle__k">服务费用</text>
+          <text class="settle__k">{{isNeed ? '求助悬赏' : '服务费用'}}</text>
           <view class="coin">
             <view class="coin__icon">币</view>
             <text class="coin__num nums">{{amount}}</text>
           </view>
         </view>
-        <view class="settle__row">
-          <text class="settle__k">当前余额</text>
-          <text class="settle__v nums">{{coins}} 枚</text>
-        </view>
-        <view class="divider"></view>
-        <view class="settle__row">
-          <text class="settle__k settle__k--strong">下单后余额</text>
-          <text class="settle__v settle__v--strong nums">{{balanceAfter}} 枚</text>
-        </view>
-        <view wx:if="{{!enough}}" class="settle__warn">
-          <text>时间币不足，还差 {{shortfall}} 枚。可以先去广场接单赚取时间币～</text>
-        </view>
-        <view wx:else class="settle__note">
-          <text>其中 {{frozenCoins}} 枚为已冻结中的时间币，不参与本次结算。</text>
-        </view>
+        <block wx:if="{{isNeed}}">
+          <view class="settle__row">
+            <text class="settle__k">支付方</text>
+            <text class="settle__v">求助者（发布者）</text>
+          </view>
+          <view class="divider"></view>
+          <view class="settle__row">
+            <text class="settle__k settle__k--strong">完成后你将获得</text>
+            <text class="settle__v settle__v--strong nums">{{amount}} 枚</text>
+          </view>
+          <view class="settle__note">
+            <text>接单时求助者的 {{amount}} 枚时间币会被冻结；你完成服务、对方确认后结算给你。你当前的时间币余额不受影响。</text>
+          </view>
+        </block>
+        <block wx:else>
+          <view class="settle__row">
+            <text class="settle__k">当前余额</text>
+            <text class="settle__v nums">{{coins}} 枚</text>
+          </view>
+          <view class="divider"></view>
+          <view class="settle__row">
+            <text class="settle__k settle__k--strong">下单后余额</text>
+            <text class="settle__v settle__v--strong nums">{{balanceAfter}} 枚</text>
+          </view>
+          <view wx:if="{{!enough}}" class="settle__warn">
+            <text>时间币不足，还差 {{shortfall}} 枚。可以先去广场接单赚取时间币～</text>
+          </view>
+          <view wx:else class="settle__note">
+            <text>其中 {{frozenCoins}} 枚为已冻结中的时间币，不参与本次结算。</text>
+          </view>
+        </block>
       </view>
 
       <!-- 3. 冻结说明卡（答辩要点） -->
@@ -73,10 +99,11 @@
           <text class="freeze__title">时间币冻结说明</text>
         </view>
         <view class="freeze__body">
-          <text>下单后 {{amount}} 枚时间币会被<text class="bold">冻结</text>，服务完成并由你确认后，才会真正结算给服务者。中途取消会原路退回。</text>
+          <text wx:if="{{isNeed}}">接单后，求助者的 {{amount}} 枚时间币会被<text class="bold">冻结</text>；你完成服务并由求助者确认后，才会真正结算给你。中途取消会原路退回求助者。</text>
+          <text wx:else>下单后 {{amount}} 枚时间币会被<text class="bold">冻结</text>，服务完成并由你确认后，才会真正结算给服务者。中途取消会原路退回。</text>
         </view>
         <view class="freeze__flow">
-          <text class="freeze__step">下单冻结</text>
+          <text class="freeze__step">{{isNeed ? '接单冻结' : '下单冻结'}}</text>
           <text class="freeze__arrow">→</text>
           <text class="freeze__step freeze__step--mid">服务完成</text>
           <text class="freeze__arrow">→</text>
@@ -91,7 +118,7 @@
       <view class="card form-card">
         <view class="form-item">
           <text class="form-item__label">期望日期</text>
-          <picker mode="date" value="{{expectDate}}" bindchange="onDateChange">
+          <picker mode="date" value="{{expectDate}}" start="{{minDate}}" bindchange="onDateChange">
             <view class="picker-box">
               <text class="form-item__input">{{expectDate || '请选择'}}</text>
               <text class="form-item__arrow">›</text>
@@ -119,13 +146,13 @@
           />
         </view>
         <view class="form-item form-item--top">
-          <text class="form-item__label">给服务者留言</text>
+          <text class="form-item__label">{{isNeed ? '给求助者留言' : '给服务者留言'}}</text>
           <view class="flex-1 col">
             <textarea
               class="form-textarea form-textarea--sm"
               value="{{remark}}"
               maxlength="100"
-              placeholder="说明你的具体需求，方便对方提前准备"
+              placeholder="{{isNeed ? '说明你能怎么帮 TA、什么时候方便' : '说明你的具体需求，方便对方提前准备'}}"
               placeholder-class="form-item__ph"
               bindinput="onRemarkInput"
             />
@@ -142,13 +169,13 @@
           <view class="coin__icon">币</view>
           <text class="coin__num nums">{{amount}}</text>
         </view>
-        <text class="footer-bar__label">{{creditBlocked ? '信用分不足，暂不能下单' : '下单后立即冻结'}}</text>
+        <text class="footer-bar__label">{{(creditBlocked && !isNeed) ? '信用分不足，暂不能下单' : (isNeed ? '接单后由求助者冻结' : '下单后立即冻结')}}</text>
       </view>
       <view class="flex-1"></view>
       <view
-        class="btn btn--lg footer-bar__btn {{(enough && !creditBlocked && !submitting) ? 'btn--primary' : 'btn--disabled'}}"
+        class="btn btn--lg footer-bar__btn {{((isNeed || (enough && !creditBlocked)) && !submitting) ? 'btn--primary' : 'btn--disabled'}}"
         bindtap="onSubmit"
-      >{{submitting ? '提交中…' : '确认下单'}}</view>
+      >{{submitting ? '提交中…' : (isNeed ? '确认接单' : '确认下单')}}</view>
     </view>
   </block>
 </view>

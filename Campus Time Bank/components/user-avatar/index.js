@@ -58,8 +58,9 @@ Component({
     _initial(name) {
       const n = String(name || '').trim()
       if (!n) return '友'
-      // 中文取第一个字，英文取首字母大写
-      return /[\u4e00-\u9fa5]/.test(n[0]) ? n[0] : n[0].toUpperCase()
+      // 中文取第一个字，英文取首字母大写；★ F-06：用 Array.from 取首个完整字符，emoji 占两个 UTF-16 码元不能按 [0] 截
+      const first = Array.from(n)[0] || ''
+      return /[\u4e00-\u9fa5]/.test(first) ? first : first.toUpperCase()
     },
     _bg(name) {
       const n = String(name || 'user')

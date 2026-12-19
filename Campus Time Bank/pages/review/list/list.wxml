@@ -36,6 +36,16 @@
 
     <loading-skeleton wx:if="{{loading}}" type="list" count="{{3}}" />
 
+    <!-- 加载失败（F-20）：错误态 + 重试，不伪装成空评价 -->
+    <empty
+      wx:elif="{{loadError}}"
+      icon="😵"
+      text="评价加载失败"
+      desc="{{loadErrorText || '网络不太稳定，点一下重新加载'}}"
+      btn="重新加载"
+      bindaction="onRetryLoad"
+    />
+
     <block wx:elif="{{list.length}}">
       <view wx:for="{{list}}" wx:key="_id" class="rv-card">
 
@@ -71,13 +81,15 @@
 
         <!-- 已回复：浅底引用块 -->
         <view wx:if="{{item.replyContent}}" class="rv-reply">
-          <text class="rv-reply__title">我的回复</text>
+          <!-- 「收到的评价」里的回复是我写的；「我发出的评价」里的 reply 是对方（被评价人）写的（B39） -->
+          <text class="rv-reply__title">{{role === 'received' ? '我的回复' : '对方回复'}}</text>
           <text class="rv-reply__content">{{item.replyContent}}</text>
           <text wx:if="{{item.replyTimeText}}" class="rv-reply__time nums">{{item.replyTimeText}}</text>
         </view>
 
         <!-- 收到的评价可回复 -->
         <view wx:if="{{role === 'received'}}" class="rv-card__foot">
+          <text class="rv-card__report" data-id="{{item._id}}" bindtap="onReportReview">举报</text>
           <view class="btn btn--gray btn--xs" data-id="{{item._id}}" bindtap="onOpenReply">
             {{item.replyContent ? '修改回复' : '回复'}}
           </view>

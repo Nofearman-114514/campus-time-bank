@@ -18,7 +18,7 @@ const {
   wrap, bizError, assert,
   now, parsePage, paginateQuery,
   requireUser, getUser, publicUser, getOpenId,
-  changeCredit, addNotice, checkText, SEC_SCENE
+  changeCredit, addNotice, checkText, SEC_SCENE, cleanText
 } = require('./shared')
 
 /* ============================ 申诉（最小闭环） ============================ */
@@ -52,7 +52,8 @@ async function appealCreate(event) {
   const targetId = String(event.targetId || '')
   assert(targetId, '缺少申诉对象', 400)
 
-  const reason = String(event.reason == null ? '' : event.reason).trim().slice(0, 200)
+  // ★ B52：清洗零宽字符后再判空（只填 U+200B 的申诉理由不再能提交）
+  const reason = cleanText(event.reason == null ? '' : event.reason).trim().slice(0, 200)
   assert(reason, '请填写申诉理由', 400)
   const images = Array.isArray(event.images) ? event.images.slice(0, 3) : []
 
@@ -87,10 +88,9 @@ async function appealCreate(event) {
     restore = { scoreChange: 0, prevStatus: 1 }
   }
 
-  // ① 窗口期
+  // ① 窗口期（★ B55：改为严格的 7×24 小时毫秒差；原先 floor(天数)<=7 会多放近 24 小时）
   if (createTime) {
-    const days = Math.floor((Date.now() - createTime) / 86400000)
-    assert(days <= 7, '已超过 7 天申诉期，无法再申诉', 409)
+    assert(Date.now() - createTime <= 7 * 86400000, '已超过 7 天申诉期，无法再申诉', 409)
   }
 
   // ② 同一处置只允许一条未结案的申诉
@@ -281,7 +281,8 @@ async function home(event) {
       .limit(6)
       .get(),
     db.collection(C.REVIEWS)
-      .where({ toId: openid })
+      // 被举报核实成立而隐藏的评价不再出现在他人主页（与 reviews 同口径；B46 联动）
+      .where({ toId: openid, hidden: _.neq(true) })
       .orderBy('createTime', 'desc')
       .limit(3)
       .get()
@@ -327,6 +328,49 @@ async function badges(event) {
 }
 
 /** reviews —— 评价列表：received 按 toId / sent 按 fromId */
+/**
+ * 全量「收到的评价」时间衰减加权分（B39）。
+ * 与前端 utils/credit.js 的 weightedRating 同一公式：w = 0.9 ^ 距今天数，
+ * 结果保留 1 位小数；只统计未隐藏的评价。数据库单次 get 上限 100 条，分页拉取
+ * （最多 1000 条，避免极端数据量把 reviews 接口拖慢）。
+ */
+const REVIEW_WEIGHT_BATCH = 100
+const REVIEW_WEIGHT_MAX = 1000
+async function receivedWeightedScore(openid) {
+  const where = { toId: openid, hidden: _.neq(true) }
+  const nowMs = Date.now()
+  let skip = 0
+  let sw = 0
+  let ss = 0
+  while (skip < REVIEW_WEIGHT_MAX) {
+    const res = await db.collection(C.REVIEWS)
+      .where(where)
+      .orderBy('createTime', 'desc')
+      .skip(skip)
+      .limit(REVIEW_WEIGHT_BATCH)
+      .get()
+    const batch = res.data || []
+    if (!batch.length) break
+    batch.forEach(r => {
+      const score = Number(r && r.score) || 0
+      if (!score) return
+      const raw = r && r.createTime
+      let ms = nowMs
+      if (raw !== undefined && raw !== null && raw !== '') {
+        const t = raw instanceof Date ? raw.getTime() : new Date(raw).getTime()
+        if (!isNaN(t)) ms = t
+      }
+      const days = Math.max(0, (nowMs - ms) / 86400000)
+      const w = Math.pow(0.9, days)
+      sw += w
+      ss += score * w
+    })
+    if (batch.length < REVIEW_WEIGHT_BATCH) break
+    skip += REVIEW_WEIGHT_BATCH
+  }
+  return sw ? Math.round((ss / sw) * 10) / 10 : 0
+}
+
 async function reviews(event) {
   const me = await requireUser()
   const openid = event.openid || me._openid
@@ -345,7 +389,17 @@ async function reviews(event) {
     db.collection(C.REVIEWS).where(where),
     { page, size, orderBy: [['createTime', 'desc']] }
   )
-  return { list: res.list, total: res.total, hasMore: res.hasMore }
+  const out = { list: res.list, total: res.total, hasMore: res.hasMore }
+  if (role === 'received') {
+    /*
+     * ★ B39：综合评分不能只拿第一页算 —— 前端以前把第 1 页的 weightedRating 当总评分，
+     *   评价超过一页时结果只代表「最近 10 条」。这里对全部可见评价做同一套加权，
+     *   由后端返回 avgScore / scoreCount，前端优先使用；不改变列表分页结构。
+     */
+    out.avgScore = await receivedWeightedScore(openid)
+    out.scoreCount = res.total || 0
+  }
+  return out
 }
 
 /** reviewCreate —— 发表评价（订单已完成且未评价过） */
@@ -372,7 +426,8 @@ async function reviewCreate(event) {
   assert(isBuyer || isSeller, '只有订单参与方可以评价', 403)
   assert(isBuyer ? !order.isRatedBuyer : !order.isRatedSeller, '你已经评价过了', 409)
 
-  const rawContent = event.content == null ? '' : String(event.content)
+  // ★ B52：清洗零宽字符（U+200B 等）后再做长度/内容判断
+  const rawContent = cleanText(event.content == null ? '' : event.content)
   assert(rawContent.length <= 200, '评价内容不超过 200 字', 400)
   const content = rawContent.trim()
 
@@ -463,7 +518,7 @@ async function reviewCreate(event) {
 async function reviewReply(event) {
   const me = await requireUser()
   assert(event.reviewId, '缺少 reviewId', 400)
-  const content = event.content == null ? '' : String(event.content).trim()
+  const content = cleanText(event.content == null ? '' : event.content).trim()
   assert(content, '回复内容不能为空', 400)
   assert(content.length <= 200, '回复内容不超过 200 字', 400)
 
@@ -548,6 +603,12 @@ async function leaderboard(event) {
   /* ★ 脱敏在服务端做；排名序也在服务端定，避免客户端各自算出错位 */
   const rows = list.map((u, i) => ({
     rank: i + 1,
+    /*
+     * ★ 贡献榜用户名行要能点进对方主页（home?openid=...）——没有标识就点不动（B18）。
+     *   openid 不是昵称脱敏要隐藏的字段：技能列表的 authorId、评价的 fromId、
+     *   主页链接本来就公开它；昵称仍保持服务端脱敏，不返回完整昵称。
+     */
+    openid: u._openid,
     nickName: maskName(u.nickName),
     avatarUrl: u.avatarUrl || '',
     totalEarned: Number(u.totalEarned) || 0,

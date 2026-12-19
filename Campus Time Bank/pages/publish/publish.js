@@ -60,6 +60,17 @@ const IMG_MAX = 3
 const PICKER_EVENT = 'pickedLocation'
 const PICKER_KEY = 'pickedLocation'
 
+/** 分钟数 → 时长选项文案（编辑旧技能时用来保留非预设值，如 45 分钟） */
+function durationLabel(mins) {
+  const n = Number(mins)
+  const hit = constants.DURATION_OPTIONS.find(d => d.value === n)
+  if (hit) return hit.text
+  if (!isFinite(n) || n <= 0) return ''
+  if (n < 60) return `${Math.round(n)} 分钟`
+  const h = Math.round((n / 60) * 10) / 10
+  return `${h} 小时`
+}
+
 Page({
   data: {
     /* 模式 */
@@ -111,18 +122,29 @@ Page({
     const opts = options || {}
     const isEdit = !!opts.id
     const type = opts.type === 'need' ? 'need' : 'offer'
+    /*
+     * ★ B51：发布防重 —— `_submitting` 入口锁覆盖 confirm 与跳转窗口；
+     *   `_clientToken` 是同一次发布尝试（含网络重试）的幂等键，服务端按 作者+token 去重。
+     */
+    this._submitting = false
+    this._clientToken = 'sk_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10)
     this.setData({ isEdit, editId: opts.id || '' })
     this.applyType(type)
     this.loadCategories(isEdit ? opts.id : '')
   },
 
   onShow() {
-    // storage 兜底：地图选点页已通过事件回传时，这里读到的内容相同 → 幂等，不覆盖用户的后续修改
+    /*
+     * storage 兜底：地图选点页确认后写一次；这里**消费一次就删掉**。
+     * ★ 以前永不删除：清除地点后重新进入又回填旧点、编辑别的技能也被旧缓存覆盖（B13）。
+     *   而 picker 页现在不再从 storage 回显，改由发布页通过 URL 传当前地点。
+     */
     try {
       const picked = wx.getStorageSync(PICKER_KEY)
       if (picked && (picked.name || picked.locationName) && picked.latitude) {
         this.applyLocation(picked)
       }
+      if (picked) wx.removeStorageSync(PICKER_KEY)
     } catch (e) { /* 忽略缓存异常 */ }
   },
 
@@ -197,17 +219,38 @@ Page({
       const res = await api.skill.detail({ id })
       const skill = (res && res.skill) || {}
       const catIdx = this.data.categories.findIndex(c => c._id === skill.categoryId)
-      const priceIdx = this.data.prices.indexOf(Number(skill.price))
-      const durIdx = this.data.durations.findIndex(d => d.value === Number(skill.duration))
+      const priceNum = Number(skill.price)
+      const durNum = Number(skill.duration)
+      const priceIdx = this.data.prices.indexOf(priceNum)
+      const durIdx = this.data.durations.findIndex(d => d.value === durNum)
+      /*
+       * ★ 保留旧技能的非预设值（B11）：旧数据可能是 45 分钟 / 4 枚，
+       *   不在快捷选项里；以前直接回退默认下标，用户不动时长保存也会被静默改成 60 分钟 / 2 枚。
+       *   这里把当前值补进选项列表并选中它，不改就原样保存。
+       */
+      const prices = this.data.prices.slice()
+      if (priceNum >= 1 && priceIdx < 0) {
+        prices.push(priceNum)
+        prices.sort((a, b) => a - b)
+      }
+      const durations = this.data.durations.slice()
+      if (durNum > 0 && durIdx < 0) {
+        durations.push({ value: durNum, text: durationLabel(durNum) })
+        durations.sort((a, b) => a.value - b.value)
+      }
+      const nextPriceIndex = prices.indexOf(priceNum)
+      const nextDurIndex = durations.findIndex(d => d.value === durNum)
       this.setData({
         title: skill.title || '',
         desc: skill.desc || '',
         tags: (skill.tags || []).slice(0, TAG_MAX),
         images: (skill.images || []).slice(0, IMG_MAX).map(f => ({ path: f, fileID: f, local: false })),
+        prices,
+        durations,
         categoryIndex: catIdx,
         categoryId: catIdx > -1 ? this.data.categories[catIdx]._id : '',
-        priceIndex: priceIdx > -1 ? priceIdx : this.data.priceIndex,
-        durationIndex: durIdx > -1 ? durIdx : this.data.durationIndex,
+        priceIndex: nextPriceIndex > -1 ? nextPriceIndex : this.data.priceIndex,
+        durationIndex: nextDurIndex > -1 ? nextDurIndex : this.data.durationIndex,
         locationName: skill.locationName || '',
         address: skill.address || '',
         longitude: skill.location ? skill.location.coordinates[0] : null,
@@ -286,6 +329,15 @@ Page({
     // ★ 同样必须是运行时值：用编译期快照的话，调试模式下会去调真实云存储
     //   上传（没有云环境 → 必然失败）。
     if (getApp().globalData.MOCK) {
+      /*
+       * ★ F-01：离线模式没有云存储，用本地临时路径充当 fileID 并标记 local:false。
+       *   mock 层只保存路径字符串（同会话内可展示）；否则 validate 的
+       *   `images.some(x => x.local)` 会永远拦住提交，离线演示加图后无法发布。
+       */
+      const images = this.data.images.map(item =>
+        item.local ? Object.assign({}, item, { fileID: item.path, local: false }) : item
+      )
+      this.setData({ images })
       util.toast('离线预览模式：图片仅本地展示，不会真实上传')
       return
     }
@@ -329,8 +381,17 @@ Page({
 
   /* ---------------------------- 地点 ---------------------------- */
   onPickLocation() {
+    // 把当前已选地点（编辑旧技能时的原地点）传给选点页回显，避免它显示成空/旧缓存（B13）
+    const d = this.data
+    let url = '/pages/map/picker/picker'
+    if (d.latitude && d.longitude) {
+      url += '?latitude=' + encodeURIComponent(d.latitude)
+        + '&longitude=' + encodeURIComponent(d.longitude)
+        + '&name=' + encodeURIComponent(d.locationName || '')
+        + '&address=' + encodeURIComponent(d.address || '')
+    }
     wx.navigateTo({
-      url: '/pages/map/picker/picker',
+      url: url,
       events: {
         // 选点页通过 eventChannel.emit('selectLocation', {...}) 回传
         [PICKER_EVENT]: data => this.applyLocation(data)
@@ -351,6 +412,7 @@ Page({
   },
   onClearLocation() {
     this.setData({ locationName: '', address: '', longitude: null, latitude: null })
+    try { wx.removeStorageSync(PICKER_KEY) } catch (e) { /* ignore */ }
   },
 
   /* ================================================================
@@ -384,53 +446,65 @@ Page({
   },
 
   async onSubmit() {
-    if (this.data.submitting) return
-    const err = this.validate()
-    if (err) return util.toast(err)
-
-    const d = this.data
-    const dur = d.durations[d.durationIndex] || { value: 60 }
-    const price = Number(d.prices[d.priceIndex])
-    const label = d.isNeed ? '求助' : '技能'
-    const ok = await util.confirm(
-      `确认发布这条${label}吗？发布后可在「我的发布」中管理`,
-      '发布确认'
-    )
-    if (!ok) return
-
-    const payload = {
-      type: d.type,
-      title: util.trimAll(d.title),
-      desc: util.trimAll(d.desc),
-      categoryId: d.categoryId,
-      price,
-      duration: Number(dur.value) || 60,
-      images: d.images.map(x => x.fileID).filter(Boolean),
-      tags: d.tags,
-      longitude: d.longitude,
-      latitude: d.latitude,
-      address: d.address,
-      locationName: d.locationName
-    }
-
-    this.setData({ submitting: true })
-    util.loading('发布中')
+    // ★ B51：防重入口提前到 confirm 之前，并保持锁定到跳转（与原 B43 同款修复）
+    if (this.data.submitting || this._submitting) return
+    this._submitting = true
+    let navigated = false
     try {
-      if (d.isEdit) {
-        await api.skill.update(Object.assign({ id: d.editId }, payload))
-      } else {
-        await api.skill.create(payload)
+      const err = this.validate()
+      if (err) return util.toast(err)
+
+      const d = this.data
+      const dur = d.durations[d.durationIndex] || { value: 60 }
+      const price = Number(d.prices[d.priceIndex])
+      const label = d.isNeed ? '求助' : '技能'
+      const ok = await util.confirm(
+        `确认发布这条${label}吗？发布后可在「我的发布」中管理`,
+        '发布确认'
+      )
+      if (!ok) return
+
+      const payload = {
+        type: d.type,
+        title: util.trimAll(d.title),
+        desc: util.trimAll(d.desc),
+        categoryId: d.categoryId,
+        price,
+        duration: Number(dur.value) || 60,
+        images: d.images.map(x => x.fileID).filter(Boolean),
+        tags: d.tags,
+        longitude: d.longitude,
+        latitude: d.latitude,
+        address: d.address,
+        locationName: d.locationName
       }
-      util.hideLoading()
-      const app = getApp()
-      app.emit('skillChange')
-      util.toastOk(d.isEdit ? '保存成功' : '发布成功')
-      setTimeout(() => wx.navigateBack(), 600)
-    } catch (e) {
-      util.hideLoading()
-      util.toast(e.message)
+      // 仅新建带幂等键；编辑走 update（同一技能反复保存不会新建）
+      if (!d.isEdit) payload.clientToken = this._clientToken
+
+      this.setData({ submitting: true })
+      util.loading('发布中')
+      try {
+        if (d.isEdit) {
+          await api.skill.update(Object.assign({ id: d.editId }, payload))
+        } else {
+          await api.skill.create(payload)
+        }
+        util.hideLoading()
+        const app = getApp()
+        app.emit('skillChange')
+        util.toastOk(d.isEdit ? '保存成功' : '发布成功')
+        // 成功：保持锁定直到返回上一页，不在 finally 里提前解禁
+        navigated = true
+        setTimeout(() => wx.navigateBack(), 600)
+      } catch (e) {
+        util.hideLoading()
+        util.toast(e.message)
+      }
     } finally {
-      this.setData({ submitting: false })
+      if (!navigated) {
+        this._submitting = false
+        this.setData({ submitting: false })
+      }
     }
   }
 })

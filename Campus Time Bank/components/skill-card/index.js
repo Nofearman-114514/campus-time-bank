@@ -44,8 +44,7 @@ Component({
     typeText: '',
     typeClass: '',
     distance: '',
-    tags: [],
-    ratingText: ''
+    tags: []
   },
 
   observers: {
@@ -53,7 +52,6 @@ Component({
       const o = it || {}
       const pair = COVER_PALETTE[o.categoryId] || COVER_PALETTE.c10
       const images = o.images || []
-      const st = o.authorInfo || o.author || {}
       this.setData({
         coverBg: `linear-gradient(135deg,${pair[0]},${pair[1]})`,
         coverIcon: o.categoryIcon || this._iconByCategory(o.categoryName),
@@ -62,8 +60,7 @@ Component({
         typeText: o.type === 'need' ? '求助' : '提供',
         typeClass: o.type === 'need' ? 'is-need' : 'is-offer',
         distance: o.distance != null ? this._distanceText(o.distance) : '',
-        tags: (o.tags || []).slice(0, 3),
-        ratingText: st.avgRating ? String(st.avgRating) : ''
+        tags: (o.tags || []).slice(0, 3)
       })
     }
   },

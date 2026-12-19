@@ -132,6 +132,16 @@
   color: var(--c-t2);
   line-height: 1.6;
 }
+.review-card__foot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 6rpx;
+}
+.review-card__report {
+  padding: 6rpx 10rpx;
+  font-size: var(--fs-mini);
+  color: var(--c-t3);
+}
 
 /* ---------------- 6. 底部固定条 ---------------- */
 .footer-bar__self {

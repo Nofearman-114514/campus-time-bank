@@ -61,32 +61,39 @@ Page({
       // 登录失败不阻断，下面用 globalData.userInfo 兜底渲染
     }
 
-    // ② 个人中心聚合数据
-    try {
-      const res = await api.user.mine({})
-      this.apply(res || {})
-    } catch (e) {
-      util.toast(e.message)
+    /*
+     * ★ P-03：聚合数据、角标/未读（refreshTabBadge 内部并行查 order.counts + unreadTotal）、
+     *   管理员标记（负值 30s 缓存）三路并行 —— 以前是 refreshUser → mine → unreadTotal → admin.check
+     *   → refreshTabBadge（内部又 unreadTotal）五段串行；现在登录后只等一轮并行，且未读只查一次。
+     */
+    const minePromise = api.user.mine({})
+      .then(res => ({ ok: true, res: res || {} }))
+      .catch(err => ({ ok: false, err: err }))
+    const [mineResult, badge, isAdmin] = await Promise.all([
+      minePromise,
+      app.refreshTabBadge(),
+      app.isAdminUser().catch(() => false)
+    ])
+
+    if (mineResult.ok) {
+      this.apply(mineResult.res)
+    } else {
+      util.toast((mineResult.err && mineResult.err.message) || '加载失败，请重试')
       this.apply({ user: app.globalData.userInfo || {} })
-    } finally {
-      this.setData({ loading: false })
     }
 
-    // ③ 未读数（消息 + 通知），失败静默，不影响主流程
-    try {
-      const un = await api.message.unreadTotal({})
-      this.setData({
-        unreadChat: (un && un.chat) || 0,
-        unreadNotice: (un && un.notice) || 0
-      })
-    } catch (e) { /* 忽略 */ }
-
-    // ④ 管理员标记（带缓存，内部已 try/catch）
-    const isAdmin = await app.isAdminUser()
-    this.setData({ isAdmin: !!isAdmin })
-
-    // ⑤ 顺手刷新 tabBar 角标
-    try { app.refreshTabBadge() } catch (e) { /* 忽略 */ }
+    /*
+     * ★ N-01：只有真的拿到 unread 数据才覆盖未读数 ——
+     *   refreshTabBadge 在未登录/请求失败时返回 null 或 unread:null；
+     *   以前 `(badge && badge.unread) || {}` 会把它写成 0，把原有红点清零（看起来像全部已读）。
+     *   取不到时保留旧值（apply 里也改为缺字段不覆盖 unreadNotice）。
+     */
+    const patch = { loading: false, isAdmin: !!isAdmin }
+    if (badge && badge.unread) {
+      patch.unreadChat = Number(badge.unread.chat) || 0
+      patch.unreadNotice = Number(badge.unread.notice) || 0
+    }
+    this.setData(patch)
   },
 
   /** 统一落数据（setData 前全部兜底，禁止 undefined 进 data） */
@@ -108,7 +115,8 @@ Page({
       // 契约 §4.5 的 counts 未含 review，缺失时用 stats.reviewCount 兜底
       reviewCount: typeof counts.review === 'number' ? counts.review : (stats.reviewCount || 0),
       schoolLine: school.join(' · '),
-      unreadNotice: typeof counts.unreadNotice === 'number' ? counts.unreadNotice : 0
+      // ★ N-01：user.mine 没返回 unreadNotice 时保留旧值，不用 0 覆盖（未读失败不能装成已读）
+      unreadNotice: typeof counts.unreadNotice === 'number' ? counts.unreadNotice : this.data.unreadNotice
     })
   },
 
@@ -218,6 +226,10 @@ Page({
         app.globalData._loginTask = null
       }
       try { wx.removeStorageSync('pickedLocation') } catch (e) { /* 忽略 */ }
+      // ★ F-21：注销成功后一并清掉本机与账号相关的缓存（搜索历史/预览角色/调试模式标记）
+      try { wx.removeStorageSync('searchHistory') } catch (e) { /* 忽略 */ }
+      try { wx.removeStorageSync('ctb_preview_role') } catch (e) { /* 忽略 */ }
+      try { wx.removeStorageSync('ctb_debug_mode') } catch (e) { /* 忽略 */ }
       try { api.setToken('') } catch (e) { /* 忽略 */ }
       util.toastOk('账号已注销')
       setTimeout(() => wx.reLaunch({ url: '/pages/square/square' }), 900)

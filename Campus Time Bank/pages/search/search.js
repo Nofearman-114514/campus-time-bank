@@ -43,6 +43,11 @@ Page({
     this.loadHotCategories()
   },
 
+  // ★ F-16：离开页面清掉防抖定时器，避免返回后仍触发 doSearch / setData
+  onUnload() {
+    if (this._debouncedSearch && this._debouncedSearch.cancel) this._debouncedSearch.cancel()
+  },
+
   /**
    * 加载「热门分类」。
    *
@@ -116,19 +121,39 @@ Page({
    * ================================================================ */
   onInput(e) {
     const kw = (e.detail && e.detail.value) || ''
-    this.setData({ keyword: kw })
     if (!util.trimAll(kw)) {
+      // 作废可能仍在途的旧请求，避免它回来把旧结果写进已清空的搜索态
+      this._seq = (this._seq || 0) + 1
       // 清空后回到「历史 + 热门」态
       this.setData({
+        keyword: kw,
         searched: false,
+        searching: false,
         list: [],
         page: 1,
+        total: 0,
         hasMore: true,
         loadError: false,
         inputFocus: false
       })
       return
     }
+    /*
+     * ★ B21：关键词一变就清掉旧结果（含 total），防抖期间显示骨架屏；
+     *   不能让上一个关键词的结果挂在新关键词下；请求失败进入错误态。
+     */
+    // 立即作废旧关键词的在途请求：否则它可能在防抖触发前返回，把旧结果显示在新关键词下
+    this._seq = (this._seq || 0) + 1
+    this.setData({
+      keyword: kw,
+      searched: true,
+      searching: true,
+      list: [],
+      page: 1,
+      total: 0,
+      hasMore: true,
+      loadError: false
+    })
     this._debouncedSearch()
   },
 
@@ -141,11 +166,14 @@ Page({
 
   /** 清空输入框 */
   onClear() {
+    this._seq = (this._seq || 0) + 1
     this.setData({
       keyword: '',
       searched: false,
+      searching: false,
       list: [],
       page: 1,
+      total: 0,
       hasMore: true,
       loadError: false,
       inputFocus: true
@@ -210,15 +238,18 @@ Page({
   async doSearch(reset) {
     const kw = util.trimAll(this.data.keyword)
     if (!kw) return
-    if (this._querying) { this._pendingAgain = true; return }   // 搜索中又输入 → 完成后重查
     const toFirst = reset !== false     // 默认视为重置到第 1 页
+    if (!toFirst && (this.data.loadingMore || this.data.searching || !this.data.hasMore || this.data.loadError)) return
     const page = toFirst ? 1 : this.data.page + 1
 
-    this._querying = true
-    this._pendingAgain = false
-    this.setData({ searching: toFirst, loadingMore: !toFirst, loadError: false })
-    // 请求序号：连续输入时丢弃过期响应
+    // 请求序号：连续输入时丢弃过期响应（新请求直接顶掉旧请求，不再用 _querying 丢掉新搜索）
     const seq = (this._seq = (this._seq || 0) + 1)
+    if (toFirst) {
+      // ★ B21：重新搜索先清空旧结果/总数，骨架屏期间不展示旧关键词的结果
+      this.setData({ searching: true, loadingMore: false, loadError: false, list: [], page: 1, total: 0, hasMore: true })
+    } else {
+      this.setData({ loadingMore: true, loadError: false })
+    }
     try {
       const res = await api.skill.list({ keyword: kw, page: page, size: PAGE_SIZE, sort: 'new' })
       if (seq !== this._seq) return
@@ -230,19 +261,17 @@ Page({
         page: page,
         total: (res && res.total) || mapped.length,
         hasMore: !!(res && res.hasMore),
-        searched: true
+        searched: true,
+        loadError: false
       })
     } catch (e) {
       if (seq !== this._seq) return
-      this.setData({ loadError: true, searched: true })
+      // ★ B21：失败时清掉旧 list/total（wxml 里错误态优先于结果分支）
+      this.setData({ loadError: true, searched: true, list: [], page: 1, total: 0, hasMore: false })
       util.toast(e.message)
     } finally {
-      this._querying = false
-      this.setData({ searching: false, loadingMore: false })
-      if (this._pendingAgain) {
-        this._pendingAgain = false
-        this.doSearch(true)
-      }
+      // 旧请求的 finally 不能把新请求的 searching/loadingMore 提前关掉
+      if (seq === this._seq) this.setData({ searching: false, loadingMore: false })
     }
   },
 
@@ -267,7 +296,7 @@ Page({
    * 触底分页
    * ================================================================ */
   onReachBottom() {
-    if (!this.data.searched || !this.data.hasMore || this.data.loadingMore || !this.data.list.length) return
+    if (!this.data.searched || this.data.searching || !this.data.hasMore || this.data.loadingMore || this.data.loadError || !this.data.list.length) return
     this.doSearch(false)
   }
 })

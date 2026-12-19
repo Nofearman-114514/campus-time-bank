@@ -26,6 +26,8 @@ Page({
       aboutUs: ''
     },
     loading: true,
+    /** 配置加载失败：禁用保存，避免用默认值覆盖线上配置（B08） */
+    configError: false,
     saving: false,
     /* ★ 调试开关的状态（真实值在 _boot 里读）—— 显式声明便于排查 */
     isDebugger: false,
@@ -94,8 +96,29 @@ Page({
        */
       const app = getApp()
       if (app && app.globalData) {
-        app.globalData.isAdmin = false
-        app.globalData.isDebugger = false
+        /*
+         * ★ B47：reLaunch 不会重跑 app.onLaunch，只清 isAdmin/isDebugger 还不够 ——
+         *   userInfo / openid / role / config 还是切换前的身份（实测：切到模拟模式后
+         *   仍显示在线 tset1，进「我的」刷新后才变成张小明）。
+         *   这里把所有身份缓存清干净，并**立刻用新模式强制登录一次**，
+         *   后续页面 reLaunch 时拿到的就是当前模式对应的用户（mock 张小明 / 在线 tset1）。
+         */
+        const g = app.globalData
+        g.userInfo = null
+        g.openid = ''
+        g.role = 'user'
+        g.isAdmin = false
+        g.isDebugger = false
+        g._loginTask = null
+        g.config = {
+          registerBonus: 5,
+          orderExpireHours: 24,
+          confirmExpireHours: 72,
+          minCreditToOrder: 60,
+          serviceFee: 0,
+          aboutUs: ''
+        }
+        if (typeof app.login === 'function') await app.login(true)
       }
       util.toast(on ? '已开启调试模式（使用模拟数据）' : '已关闭调试模式（回到云端数据）')
       // 延时一拍，让 toast 能被看到；reLaunch 会重建所有页面并按新模式取数
@@ -103,8 +126,18 @@ Page({
         wx.reLaunch({ url: '/pages/square/square' })
       }, 800)
     } catch (err) {
+      /*
+       * 身份刷新失败：回滚调试开关，避免出现「开关已切、身份还是旧模式」的半状态；
+       * 同时补一次旧模式下的登录（不覆盖本次错误提示）。
+       */
+      try { envList.setDebugMode(!on) } catch (e) { /* 回滚失败也继续提示 */ }
+      try {
+        const app = getApp()
+        if (app && app.globalData) app.globalData._loginTask = null
+        if (app && typeof app.login === 'function') app.login(true).catch(() => {})
+      } catch (e) { /* ignore */ }
       this.setData({ debugSwitching: false, debugMode: !on })
-      util.toast((err && err.message) || '切换失败')
+      util.toast((err && (err.message || err.errMsg)) || '切换失败，请重试')
     }
   },
 
@@ -119,7 +152,7 @@ Page({
    * 全局参数
    * ================================================================ */
   async loadConfig() {
-    this.setData({ loading: true })
+    this.setData({ loading: true, configError: false })
     try {
       const res = await api.admin.config({})
       // 契约未明确出参形状：兼容「直接返回 config」与「返回 { config }」两种
@@ -127,6 +160,7 @@ Page({
       this._rawConfig = cfg
       this.setData({
         loading: false,
+        configError: false,
         config: {
           registerBonus: Number(cfg.registerBonus === undefined ? 5 : cfg.registerBonus),
           orderExpireHours: Number(cfg.orderExpireHours === undefined ? 24 : cfg.orderExpireHours),
@@ -136,8 +170,10 @@ Page({
         }
       })
     } catch (e) {
-      this.setData({ loading: false })
-      util.toast(e.message)
+      // ★ 不能停在「默认值 + 可编辑表单」：那样管理员一点保存就会把默认值写回云端
+      this._rawConfig = null
+      this.setData({ loading: false, configError: true })
+      util.toast(e.message || '配置加载失败，请重试')
     }
   },
 
@@ -151,6 +187,9 @@ Page({
 
   async saveConfig() {
     if (this.data.saving) return
+    if (this.data.configError || !this._rawConfig) {
+      return util.toast('配置尚未加载成功，请先重新加载再保存')
+    }
     const c = this.data.config
     const nums = {
       registerBonus: c.registerBonus,
@@ -283,6 +322,10 @@ Page({
   },
 
   async submitBanner() {
+    // ★ F-15：保存锁（含上传/请求期间），连点只发一次，避免重复新增轮播
+    if (this._bannerBusy) return
+    // ★ N-02：图片还在上传时禁止保存 —— 否则编辑旧轮播会把旧图存进去，上传完成后弹层已关、用户以为新图生效
+    if (this.data.uploading) return util.toast('图片上传中，请稍候')
     const f = this.data.bannerForm
     const title = util.trimAll(f.title)
     if (!title) return util.toast('请填写轮播文案')
@@ -298,6 +341,7 @@ Page({
     }
     if (f.id) params._id = f.id
 
+    this._bannerBusy = true
     util.loading('保存中')
     try {
       await api.admin.saveBanner(params)
@@ -308,24 +352,32 @@ Page({
     } catch (e) {
       util.hideLoading()
       util.toast(e.message)
+    } finally {
+      this._bannerBusy = false
     }
   },
 
   async deleteBanner(e) {
+    if (this._bannerBusy) return
     const id = e.currentTarget.dataset.id
     const b = this.data.banners.find(x => x._id === id)
     if (!b) return
-    const ok = await util.confirm(`确认删除轮播「${b.title}」？删除后首页不再展示。`, '删除轮播')
-    if (!ok) return
-    util.loading('删除中')
+    this._bannerBusy = true
     try {
-      await api.admin.deleteBanner({ _id: b._id })
-      util.hideLoading()
-      util.toastOk('已删除')
-      this.loadBanners()
-    } catch (err) {
-      util.hideLoading()
-      util.toast(err.message)
+      const ok = await util.confirm(`确认删除轮播「${b.title}」？删除后首页不再展示。`, '删除轮播')
+      if (!ok) return
+      util.loading('删除中')
+      try {
+        await api.admin.deleteBanner({ _id: b._id })
+        util.hideLoading()
+        util.toastOk('已删除')
+        this.loadBanners()
+      } catch (err) {
+        util.hideLoading()
+        util.toast(err.message)
+      }
+    } finally {
+      this._bannerBusy = false
     }
   },
 

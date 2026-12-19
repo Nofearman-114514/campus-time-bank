@@ -819,10 +819,22 @@ function assertInsideCampus(lat, lng) {
   throw bizError(400, '只能发布校内地点。校外的任务一旦出现纠纷或意外，校方无法及时处理，请重新选择校内的位置')
 }
 
+/**
+ * 清洗不可见格式字符（B52）：零宽空格 U+200B、U+200C、U+2060、U+FEFF。
+ * - U+200D（ZWJ）用于组合 emoji（如 👨‍👩‍👧），正文里保留，避免破坏用户昵称/消息里的 emoji；
+ * - 只有当整串只剩 U+200D / 空白时才把 ZWJ 也清掉 —— 防止「只输入一个零宽连接符」绕过非空校验。
+ * 前端 `Campus Time Bank/utils/util.js` 的 trimAll 使用同一口径。
+ */
+function cleanText(v) {
+  let s = String(v === undefined || v === null ? '' : v).replace(/[\u200B\u200C\u2060\uFEFF]/g, '')
+  if (!s.replace(/\u200D/g, '').trim()) s = s.replace(/\u200D/g, '')
+  return s
+}
+
 module.exports = {
   cloud, db, _, $, C,
   ok, fail, bizError, BizError, assert, wrap, friendlyError,
-  now, hoursLater, daysAgo, startOfDay, lastNDays, pad, genOrderNo,
+  now, hoursLater, daysAgo, startOfDay, lastNDays, pad, genOrderNo, cleanText,
   parsePage, paginateQuery,
   getOpenId, getUser, requireUser, requireVerified, requireAdmin, requireDebugger,
   ROLE, isAdminUser, isDebuggerUser,

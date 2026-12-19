@@ -76,17 +76,20 @@ Page({
   },
 
   async loadList(reset) {
-    if (this._loading) return
-    this._loading = true
+    // ★ B15：loadMore 才防重；切审核 Tab / 返回刷新一律发新请求，用序号丢弃旧响应
+    if (!reset && (this.data.loading || this.data.loadingMore)) return
+    const seq = (this._listSeq = (this._listSeq || 0) + 1)
     const page = reset ? 1 : this.data.page + 1
-    this.setData(reset ? { loading: true } : { loadingMore: true })
+    const tab = Number(this.data.tab)
+    this.setData(reset ? { loading: true, loadingMore: false } : { loadingMore: true })
 
     try {
       const res = (await api.admin.users({
-        authStatus: Number(this.data.tab),
+        authStatus: tab,
         page,
         size: PAGE_SIZE
       })) || {}
+      if (seq !== this._listSeq) return
       const fresh = (res.list || []).map(u => this.decorate(u))
       const list = reset ? fresh : this.data.list.concat(fresh)
       this.setData({
@@ -98,10 +101,9 @@ Page({
         loadingMore: false
       })
     } catch (e) {
+      if (seq !== this._listSeq) return
       this.setData({ loading: false, loadingMore: false })
       util.toast(e.message)
-    } finally {
-      this._loading = false
     }
   },
 

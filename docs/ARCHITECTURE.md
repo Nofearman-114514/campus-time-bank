@@ -451,19 +451,20 @@ campus-time-bank/
 | `login` | 无 | `{ user, isNew, config }` — 首次自动注册并赠送 `registerBonus` 时间币 |
 | `updateProfile` | `{ nickName, avatarUrl, gender, bio, campus, college, major, grade, tags }` | `{ user }` |
 | `submitCampusAuth` | `{ realName, studentNo, campus, college, major, authImages: [] }` | `{ authStatus }` | 前置条件：**只要求已设置昵称**（`nickName` 非空）。★ 刻意**不要求头像** —— 前端在 `avatarUrl` 为空时会渲染「昵称首字 + 稳定渐变色」的降级头像，所以「没有头像」是合法状态，不应当作前进门槛（否则种子演示用户无法提交认证）。★ **`realName` 必须落库到 `users.realName`**（不能只写进认证记录）—— 管理端「认证审核」页要显示它来核对身份，审核通过与驳回都依赖它 |
-| `bindPhone` | `{ code }`（getPhoneNumber 返回） | `{ phone }` |
+| `withdrawCampusAuth` | 无 | `{ authStatus: 0 }` | 撤回「审核中（1）」的校园认证：仅 `authStatus===1` 可撤回，否则 409。撤回后 `authStatus` 回到 0、`authRemark` 清空、`authTime` 置空；**保留 `realName/studentNo/campus/college/major/authImages`** 供前端回填后修改重提。撤回后可以重新调用 `submitCampusAuth`（不再被 409「审核中」拦住） |
+| `bindPhone` | `{ code }`（getPhoneNumber 返回） | `{ phone, ok, msg }` — 换取失败不抛错：`ok=false`、`phone=''`、`msg` 给出原因；前端必须以 `ok`/`phone` 判断是否真的绑定成功（B09） |
 | `getUser` | `{ openid }` | `{ user }` — 公开字段，隐藏手机号等隐私 |
 | `updateLocation` | `{ longitude, latitude, locationName }` | `{ ok: true }` |
 
 ### 4.2 `skill` — 技能域
 | action | 入参 | 出参 |
 |---|---|---|
-| `list` | `{ page=1, size=10, categoryId, keyword, type, sort='new'\|'hot'\|'near'\|'priceAsc'\|'priceDesc', longitude, latitude, radius=3000, onlyVerified, authorId }` | `{ list: [Skill], total, hasMore }` — ★ `sort='near'` 但未传经纬度时**静默降级**为 `createTime desc`（不报错、不返空），此时列表项无 `distance` 字段，前端按 `item.distance ?? ''` 渲染 |
-| `detail` | `{ id }` | `{ skill, author, isOwner, isCollected }` — 同时 `viewCount + 1`。★ `author` = 公开字段（滤掉 `phone/studentNo/authImages`）**并附带 `stats`**（`avgRating/reviewCount/serveCount/buyCount` 四个字段保证存在，默认 0），详情页作者卡要用它显示评分。`isCollected` 现在**真实反映收藏态**（查 `favorites` 集合；未登录时恒为 `false`） |
-| `create` | `{ type, title, desc, categoryId, price, duration, images, tags, longitude, latitude, address, locationName }` | `{ id }` — ★ **`longitude`/`latitude` 现在是必填**，且坐标必须落在**校园范围内**（`CAMPUS_CENTER` 为圆心、`CAMPUS_RADIUS` = 1200 米的圆）。不在校内一律 400：「只能发布校内地点。校外的任务一旦出现纠纷或意外，校方无法及时处理」。这是一条**安全策略**，客户端会拦、云端是最后一道防线 |
-| `update` | `{ id, ...同上 }` | `{ ok: true }` — 与 `create` 同样受校内限制：**传了坐标就必须在校内**（编辑旧任务时不强制补地点，但一旦传了就不许把任务挪到校外） |
+| `list` | `{ page=1, size=10, categoryId, keyword, type, sort='new'\|'hot'\|'near'\|'priceAsc'\|'priceDesc', longitude, latitude, radius=3000, onlyVerified, authorId }` | `{ list: [Skill], total, hasMore }` — ★ `sort='near'` 但未传经纬度时**静默降级**为 `createTime desc`（不报错、不返空），此时列表项无 `distance` 字段，前端按 `item.distance ?? ''` 渲染。★ **封禁作者（`users.status=0`）的技能不会出现在列表**（按 users 实时过滤，解封后自动恢复；B07）。★ **关键词（B50/B53）**：`trim()` 后按空白分词，最多取 3 个词，词间 AND；每个词对 `title/desc/tags/categoryName` 做**大小写不敏感的字面包含**匹配 —— 正则元字符 `.*+?^${}()|[]\` 一律先转义（搜 `(`, `*`, `.*`, `吉他|摄影` 不再 500/通配/OR）；mock 已对齐同一分词与字面匹配口径 |
+| `detail` | `{ id }` | `{ skill, author, isOwner, isCollected }` — 同时 `viewCount + 1`。★ `author` = 公开字段（滤掉 `phone/studentNo/authImages`）**并附带 `stats`**（`avgRating/reviewCount/serveCount/buyCount` 四个字段保证存在，默认 0），详情页作者卡要用它显示评分。`isCollected` 现在**真实反映收藏态**（查 `favorites` 集合；未登录时恒为 `false`）。★ 封禁作者的技能即使拿到直链也返回 409「发布者账号已被封禁，该技能暂不可见」（B07） |
+| `create` | `{ type, title, desc, categoryId, price, duration, images, tags, longitude, latitude, address, locationName, clientToken? }` | `{ id, duplicate? }` — ★ **`longitude`/`latitude` 现在是必填**，且坐标必须落在**校园范围内**（`CAMPUS_CENTER` 为圆心、`CAMPUS_RADIUS` = 1200 米的圆）。不在校内一律 400：「只能发布校内地点。校外的任务一旦出现纠纷或意外，校方无法及时处理」。这是一条**安全策略**，客户端会拦、云端是最后一道防线。★ **发布幂等（B51）**：`clientToken` 由发布页生成、同一次发布尝试（含网络重试）复用；同一作者已用此 token 建过技能时直接返回 `{ id, duplicate:true }`，不重复创建/计数（旧客户端不传保持旧行为）。★ **数值/文本（B52/B56）**：标题/详情/标签先清洗零宽字符（`_shared.cleanText`，保留 emoji 组合用 ZWJ）再判空；`price` 为 1~999 整数；`duration` 为 1~1440 分钟（小数仍按旧行为四舍五入到整数分钟，>1440 返回 400） |
+| `update` | `{ id, ...同上, status? }` | `{ ok: true }` — 与 `create` 同样受校内限制：**传了坐标就必须在校内**（编辑旧任务时不强制补地点，但一旦传了就不许把任务挪到校外）。★ 支持**上下架软切换**：`status` 只接受 `0`（已下架）/ `1`（上架中），且技能当前状态必须是 0 或 1（违规下架 3 / 待审核 4 不能借 update 自行上架，返回 409）；不传 status 则保留原状态。前端「我的发布 → 上架/下架」与「技能详情 → 下架」都走这里，不再误用 `remove` |
 | `remove` | `{ id }` | `{ ok: true }` — 有进行中订单时拒绝 |
-| `collect` | `{ id, collected? }` | `{ collected: Boolean }` — 收藏 / 取消收藏。`collected` 显式传 `true/false` 时按值执行，**缺省则按当前状态取反（toggle）**。约束：未注册 401、缺 id 400、技能不存在 404、**已下架 409**、**收藏自己发布的 400**。幂等：重复收藏不产生第二条、重复取消不报错 |
+| `collect` | `{ id, collected? }` | `{ collected: Boolean }` — 收藏 / 取消收藏。`collected` 显式传 `true/false` 时按值执行，**缺省则按当前状态取反（toggle）**。约束：未注册 401、缺 id 400、技能不存在 404、**已下架 409**、**发布者被封禁 409**、**收藏自己发布的 400**。幂等：重复收藏不产生第二条、重复取消不报错 |
 | `myFavorites` | `{ page=1, size=10 }` | `{ list: [Skill & { collectedTime }], total, hasMore, page }` — 按**收藏时间倒序**；技能若已被删除则该条被跳过（不返回空洞）。⚠️ `total` 按收藏记录数统计，因此可能大于 `list` 长度，前端应按 `list` 渲染 |
 | `myList` | `{ type, status, page, size }` | `{ list, total, hasMore }` |
 | `categories` | 无 | `{ list: [Category] }` |
@@ -473,7 +474,7 @@ campus-time-bank/
 ### 4.3 `order` — 订单域（★ 时间币事务核心）
 | action | 入参 | 出参 | 关键校验 |
 |---|---|---|---|
-| `create` | `{ skillId, remark, expectTime, contact }` | `{ orderId, orderNo }` | 不能买自己的；信用分 ≥ `minCreditToOrder`；`coins ≥ amount`；技能上架中 |
+| `create` | `{ skillId, remark, expectTime, contact, clientToken? }` | `{ orderId, orderNo, duplicate? }` | **按技能类型决定方向（B06）**：`offer`（我能提供）→ 调用者是买家、作者是服务者，订单 `waiting`，冻结调用者时间币；`need`（我要求助）→ **作者是买家/出币方**、调用者（点「我能帮忙」的人）是服务者，订单**直接 `ongoing`**（写入 `acceptTime`，无待接单超时），冻结**求助帖作者**的时间币。两类都校验技能上架中、发布者未被封禁；offer 校验买家不能买自己的 / 已认证 / 信用分 ≥ `minCreditToOrder` / 余额；need 校验帮忙者非作者且已认证、发布者已认证且信用分达标且余额 ≥ 悬赏。`_openid` 始终写买家；`sellerId` 为服务者（offer 是作者，need 是帮忙者）。★ **幂等（B43）**：`clientToken` 由前端下单页生成、同一次提交（含网络重试）复用；若该买家（need 为求助帖作者）已用此 token 建过单，直接返回原 `{ orderId, orderNo, duplicate: true }`，不重复冻结/计数/通知（旧客户端不传则保持旧行为）。★ **期望时间（B57）**：`expectTime` 若为 `YYYY-MM-DD HH:mm` 标准格式，按北京时间解析且不得早于当前（允许 1 分钟时钟误差），否则 400「期望时间不能早于当前时间，请重新选择」；非该格式的自由文本（如「周六 15:00」）保持兼容放行。前端日期选择器已加 `start=今天` |
 | `accept` | `{ orderId }` | `{ ok: true }` | 仅卖家；状态必须 `waiting` |
 | `reject` | `{ orderId, reason }` | `{ ok: true }` | 仅卖家；解冻买家时间币 |
 | `cancel` | `{ orderId, reason }` | `{ ok: true }` | 买家在 `waiting`/`ongoing` 可取消；`ongoing` 取消扣信用分 |
@@ -481,7 +482,7 @@ campus-time-bank/
 | `confirm` | `{ orderId }` | `{ ok: true }` | ★ 仅买家；`confirming → finished`；**解冻并结算给卖家**；双方 +2 信用分 |
 | `list` | `{ role='buyer'\|'seller', status='all'\|'waiting'\|... , page, size }` | `{ list: [Order], total, hasMore }` |
 | `detail` | `{ orderId }` | `{ order, role }` | 仅参与方或管理员可看。★ `role` 可能是 **`'admin'`**（非参与方的管理员查看时），前端**不要假设只有 buyer/seller**：此时应正常展示订单与时间轴，但**隐藏所有状态操作按钮** |
-| `counts` | 无 | `{ waiting, ongoing, confirming, finished, canceled }`（作为 buyer+seller 合并） |
+| `counts` | `{ role? }`（可选：`'buyer'` / `'seller'`） | `{ waiting, ongoing, confirming, finished, canceled }` — 不传 `role` 保持旧口径（buyer+seller 合并）；传 `role='seller'` 只统计我接的单、`role='buyer'` 只统计我买到的单（「我的接单」顶部统计必须传 `seller`，B14） |
 
 **结算事务**（`confirm`）伪代码：
 ```js
@@ -501,20 +502,22 @@ await db.runTransaction(async tx => {
 ### 4.4 `wallet` — 时间币
 | action | 入参 | 出参 |
 |---|---|---|
-| `info` | 无 | `{ coins, frozenCoins, totalEarned, totalSpent, income7d, expense7d }` |
-| `logs` | `{ page, size, type='all' }` | `{ list: [WalletLog], total, hasMore }` |
-| `stats` | 无 | `{ trend: [{date, income, expense}], byCategory: [{name, value}] }` |
+| `info` | 无 | `{ coins, frozenCoins, totalEarned, totalSpent, income7d, expense7d }` — ★ `income7d` 只统计**真正收入** `income` / `bonus`；`unfreeze` / `refund` 是解冻原路退回，不算收入（B38） |
+| `logs` | `{ page, size, type='all'\|'income'\|'expense'\|'freeze' }` | `{ list: [WalletLog], total, hasMore }` — `type='income'` 的明细筛选仍包含 `income/bonus/unfreeze/refund`（B38 只改收支统计口径，不改明细 Tab 分类） |
+| `stats` | 无 | `{ trend: [{date, income, expense}], byCategory: [{name, value}] }` — ★ `trend[].income` 同样只算 `income` / `bonus`，`unfreeze` / `refund` 不计入收入也不计入支出（B38）；`byCategory` = 本人作为买家的已完成订单按 `skillSnapshot.categoryName` 汇总的支出（前端钱包页已渲染） |
 
 ### 4.5 `user` — 个人中心 / 信用 / 评价
 | action | 入参 | 出参 |
 |---|---|---|
 | `mine` | 无 | `{ user, counts: { publish, serve, buy, review, unreadNotice, waitingOrder }, badges: [Badge] }` — 注意 `counts` **不含聊天未读数**，个人中心的「我的消息」红点由页面另调 `message.unreadTotal()` 获取（该接口同时返回 `{chat, notice}`，可一次拿全） |
-| `home` | `{ openid }` | `{ user（公开字段）, skills: [Skill]（前 6 条）, reviews: [Review]（前 3 条）, stats }` |
+| `home` | `{ openid }` | `{ user（公开字段）, skills: [Skill]（前 6 条）, reviews: [Review]（前 3 条，过滤 `hidden:true` 的隐藏评价）, stats }` |
 | `creditLogs` | `{ page, size }` | `{ list: [CreditLog], total, hasMore }` |
 | `badges` | `{ openid? }` | `{ owned: [Badge], all: [Badge] }` |
-| `reviews` | `{ openid?, role='received'\|'sent', page, size }` | `{ list: [Review], total, hasMore }` |
+| `reviews` | `{ openid?, role='received'\|'sent', page, size }` | `{ list: [Review], total, hasMore }` — `role='received'` 额外返回 `avgScore`（对**全部**未隐藏收到评价按 `0.9^距今天数` 加权，保留 1 位）与 `scoreCount`（全部可见收到评价数）；`role='sent'` 不返回这两个字段（B39） |
 | `reviewCreate` | `{ orderId, score, tags, content, anonymous }` | `{ ok: true }` — 校验订单已完成且未评价过 |
 | `reviewReply` | `{ reviewId, content }` | `{ ok: true }` |
+| `appealCreate` | `{ type: 'credit'\|'skill', targetId, reason, images }` | `{ ok: true, id }` — 只能申诉自己的处置；`credit` 只允许扣分记录；`skill` 只允许违规下架（status=3）；★ **窗口期 B55**：按毫秒差 **7×24 小时（168h）**，`Date.now()-createTime <= 7*86400000`（不再用 `floor(天数)<=7`）；同一处置存在未结案申诉时 409；`reason` 先清洗零宽字符（B52）再做非空与内容安全检查 |
+| `appealList` | `{ page, size }` | `{ list: [Appeal], total, hasMore }`（仅自己的申诉） |
 
 ### 4.6 `message` — 聊天 / 通知 / 订阅消息
 | action | 入参 | 出参 |
@@ -522,7 +525,7 @@ await db.runTransaction(async tx => {
 | `conversations` | `{ page, size }` | `{ list: [Chat], total, hasMore }` |
 | `openChat` | `{ toId, orderId? }` | `{ chatId }` — 不存在则创建 |
 | `history` | `{ chatId, page, size }` | `{ list: [Message], hasMore }` — ★ `page=1` 返回**最新**一页：内部按 `createTime desc` 分页查询后**反转为升序**返回，`hasMore` 表示是否还有更早的消息。这样聊天页打开就能看到最新对话，上滑再加载历史 |
-| `send` | `{ chatId, toId, content, type='text' }` | `{ msgId, createTime }` |
+| `send` | `{ chatId, toId, content, type='text' }` | `{ msgId, createTime }` — ★ 文本 `content` 先清洗零宽字符（`U+200B` 等）再判空，只填不可见字符返回 400「消息内容不能为空」；正文首尾空白/零宽字符会被清洗后再落库与写 `lastMsg`（B52） |
 | `read` | `{ chatId }` | `{ ok: true }` |
 | `unreadTotal` | 无 | `{ chat, notice }` |
 | `notices` | `{ page, size, type='all' }` | `{ list: [Notice], total, hasMore }` |
@@ -534,20 +537,22 @@ await db.runTransaction(async tx => {
 |---|---|---|
 | `check` | 无 | `{ isAdmin: Boolean }` |
 | `stats` | `{ range=7 }` | 见 §4.8 看板结构 |
-| `users` | `{ keyword, authStatus, status, page, size }` | `{ list: [User], total, hasMore }` |
+| `users` | `{ keyword, authStatus, status, page, size }` | `{ list: [User], total, hasMore }` — `keyword` 匹配昵称 / 学号 / openid（B33，异常监控「查看该用户」跳到 `users?keyword=<openid>`） |
 | `auditUser` | `{ userId, pass: Boolean, remark }` | `{ ok: true }` — 同步写 `notices` |
 | `setUserStatus` | `{ userId, status }` | `{ ok: true }` |
 | `setUserRole` | `{ userId, role }` | `{ ok: true }` |
-| `adjustCoins` | `{ userId, amount, remark }` | `{ ok: true }` — 写 `wallet_logs` |
-| `categories` | 无 | `{ list }` |
-| `saveCategory` | `{ _id?, name, icon, sort, status }` | `{ id }` |
+| `adjustCoins` | `{ userId, amount, remark }` | `{ ok: true }` — 写 `wallet_logs`。★ **B56**：`amount` 必须是非 0 **整数**（`0.5` 等小数返回 400；与前端 `/^-?\d+$/` 和钱包整数枚口径一致） |
+| `categories` | 无 | `{ list }` — 每个分类附带精确 `skillCount`（逐分类 `count()`，不再受单页 50 条截断；B35） |
+| `saveCategory` | `{ _id?, name, icon, sort, status }` | `{ id }` — `sort=0` 原样保留（B31）；更新分类名/图标时同步该分类下所有技能的 `categoryName/categoryIcon` 快照（分页拉全，B34） |
 | `deleteCategory` | `{ _id }` | `{ ok: true }` — 有技能引用时拒绝 |
 | `skills` | `{ status, keyword, page, size }` | `{ list, total, hasMore }` |
 | `auditSkill` | `{ id, status, remark, isTop? }` | `{ ok: true }` — `status` 3=违规下架 / 1=恢复上架；`isTop` 传了就更新置顶态（广场列表按 `isTop` 优先排序） |
 | `orders` | `{ status, keyword, page, size }` | `{ list, total, hasMore }` |
 | `reports` | `{ status, page, size }` | `{ list, total, hasMore }` |
-| `handleReport` | `{ id, result, remark }` | `{ ok: true }` |
-| `banners` / `saveBanner` / `deleteBanner` | — | — |
+| `handleReport` | `{ id, result, remark }` | `{ ok: true }` — `result=1` 核实成立时除扣 10 信用分外，还要**真正处置内容**（skill → `status=3` 违规下架；review → `hidden=true`；user/order 不自动封禁），并通知作者/举报人（B46）；`result=2` 驳回不处置 |
+| `banners` / `saveBanner` / `deleteBanner` | `saveBanner`: `{ _id?, image, title, link, sort, status }` | — — `saveBanner` 的 `sort=0` 原样保留（B31）；★ **轮播链接白名单（F-18）**：`link` 为空（不跳转）、站内已知页面路径（`/pages/square/square`、`/pages/order/list/list`、`/pages/wallet/wallet`、`/pages/mine/mine`、`/pages/auth/campus/campus`、`/pages/publish/publish`、`/pages/rank/rank`、`/pages/badge/badge`、`/pages/about/about`、`/pages/skill/detail/detail`，可带 `?` 参数）或 `https://` 外链；`javascript:`/`http:`/不存在/拼错/`..` 路径一律 400「轮播链接不合法」。前端 `square.onBanner` 对 4 个 tabBar 页用 `switchTab`，其它站内页 `navigateTo`，外链提示复制链接。mock 同口径 |
+| `appeals` | 无 | `{ list }`（管理端申诉列表，含待处理/已处理） |
+| `handleAppeal` | `{ id, result, remark }` | `{ ok: true, undo }` — ★ 条件更新 `where({_id, status:0}).update(status=result, …)` 原子抢占：并发/连点只有 1 个请求执行撤销（`undoByAppeal`），其余 409「该申诉已被处理」；已结案请求幂等返回 `{ ok:true, undo:{handled:false} }` 不重复撤销/通知（B48）。成立时写 `undo` 字段（如 `credit` / `skill`）；通知用户 `type='appeal'`（B42） |
 | `config` | 无 | **直接返回 config 对象本身**（字段平铺，不包一层 `{config}`）：`{ registerBonus, orderExpireHours, confirmExpireHours, minCreditToOrder, serviceFee, hotCategories, aboutUs, subscribeTemplates, updateTime }` |
 | `saveConfig` | 上述字段的任意子集 | `{ ok: true }` —— 只更新传入的字段。★ 前端保存时应**回传完整表单**（而不是只传改动项），避免后端整体覆盖时把未展示的字段清空 |
 
@@ -829,7 +834,7 @@ this.watcher && this.watcher.close()
 
 1. **改云函数的返回结构或业务规则后，立刻检查 `mock.js` 的对应 handler。**
 2. 判断标准不是「字段名一样」，而是**行为一样**：同样的入参要得到同样的结果与同样的错误码。
-3. 每个 action 改完后至少跑一次 `node tools/smoke-test-mock.js`（它会把 75 个 action 全调一遍）。
+3. 每个 action 改完后至少跑一次 `node tools/smoke-test-mock.js`（它会把 76 个 action 全调一遍）。
 4. 结构层面的漂移由 `node tools/check-project.mjs` 兜底（action 名、返回字段名）；
    **行为层面的漂移目前只能靠人工对照** —— 这是本项目已知的工程局限，答辩时可如实说明，
    并指出改进方向：把「业务规则」抽成两端共享的纯函数表（JSON 规则 + 各自的执行器）。

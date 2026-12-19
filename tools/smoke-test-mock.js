@@ -70,10 +70,22 @@ S.skills.push({
  * 目的：让冒烟测试可以「一个循环跑完所有 action」而不被前一个 action
  * 的副作用干扰 —— 副作用本身是正确的业务行为，不该被当成失败。
  */
-const AFTER = {
-  // 提交认证会把状态改成「审核中」；恢复成「已认证」，
-  // 否则后面的 skill.create / order.create 会被认证守卫正确拦下
+const BEFORE = {
+  // 演示用户默认已是「已认证(2)」；提交认证前先回到「未认证(0)」，
+  // 否则会被与云端一致的 409「已通过无需重复提交」拦下
   'login.submitCampusAuth': () => {
+    const me = S.users.find(u => u._openid === ME)
+    if (me) me.authStatus = 0
+  },
+  // 撤回接口只接受「审核中(1)」——上一步 submit 后正好是 1
+  'login.withdrawCampusAuth': () => {
+    const me = S.users.find(u => u._openid === ME)
+    if (me) me.authStatus = 1
+  }
+}
+const AFTER = {
+  // 撤回后演示用户还是「已认证(2)」——后续 skill.create / order.create 需要它
+  'login.withdrawCampusAuth': () => {
     const me = S.users.find(u => u._openid === ME)
     if (me) me.authStatus = 2
   },
@@ -88,6 +100,7 @@ const P = (ns, fn) => ({
   'login.login': {},
   'login.updateProfile': { nickName: '张小明', avatarUrl: '', bio: '测试简介' },
   'login.submitCampusAuth': { realName: '张小明', studentNo: '20220001', campus: '示范大学', authImages: [] },
+  'login.withdrawCampusAuth': {},
   'login.bindPhone': { code: 'mock-code' },
   'login.getUser': { openid: 'openid_demo_u1' },
   'login.updateLocation': { longitude: 112.818333, latitude: 23.003611, locationName: '山下 1 栋楼下' },
@@ -182,6 +195,9 @@ async function run() {
     }
     const params = P(ns, fn)
     if (params === undefined) { skip.push(`${key}（脚本未提供参数）`); continue }
+    if (BEFORE[key]) {
+      try { BEFORE[key]() } catch (e) { /* 测试前置修正失败不影响断言 */ }
+    }
     try {
       await mock.dispatch(ns, Object.assign({ action: fn }, params || {}))
       pass.push(key)
@@ -330,6 +346,31 @@ async function run() {
     secPassOk = true
   } catch (e) { failed.push('内容安全镜像 → 正常内容被误拦：' + e.message) }
   if (secPassOk) console.log(`  ${C.green}✓${C.r} 内容安全镜像：正常内容不受影响`)
+
+  /* ------------------------------------------------------------------ */
+  /* 时间解析回归（前端 utils/util.js）                                     */
+  /* ------------------------------------------------------------------ */
+  /*
+   * ★ 云端返回的 Date 经 JSON 后是带 Z 的 UTC ISO 串（如 ...T14:40:58.781Z）。
+   *   旧实现把 T 换空格、剥掉 .000Z 后按本地时间解析 → 全站少 8 小时。
+   *   这里直接断言时间戳，不依赖运行机器的时区。
+   */
+  try {
+    const util = require(path.join(ROOT, 'Campus Time Bank/utils/util.js'))
+    const iso = '2026-12-19T14:40:58.781Z'
+    const isoMs = Date.UTC(2026, 11, 19, 14, 40, 58, 781)
+    const checks = [
+      ['UTC ISO（Z）按 UTC 解析', util.toDate(iso).getTime() === isoMs],
+      ['带 +08:00 偏移的 ISO 正确换算', util.toDate('2026-12-19T22:40:58+08:00').getTime() === Date.UTC(2026, 11, 19, 14, 40, 58)],
+      ['不带时区的本地时间串仍按本地时间解析', util.toDate('2026-12-19 14:40:58').getTime() === new Date(2026, 11, 19, 14, 40, 58).getTime()],
+      ['Date 对象原样返回', util.toDate(new Date(isoMs)).getTime() === isoMs]
+    ]
+    const bad = checks.filter(([, ok]) => !ok).map(([name]) => name)
+    if (bad.length) failed.push('时间解析回归 → ' + bad.join('；'))
+    else console.log(`  ${C.green}✓${C.r} 时间解析回归：UTC ISO / 带偏移 ISO / 本地时间串全部正确（不再少 8 小时）`)
+  } catch (e) {
+    failed.push('时间解析回归 → ' + e.message)
+  }
 
   /* ---- 输出 ---- */
   console.log(`${C.green}通过 ${pass.length}${C.r}   ${C.red}失败 ${failed.length}${C.r}   ${C.yellow}跳过 ${skip.length}${C.r}\n`)

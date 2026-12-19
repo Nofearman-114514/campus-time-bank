@@ -1,8 +1,8 @@
 /**
- * login 云函数离线回归用例（6 个 action）
+ * login 云函数离线回归用例（7 个 action）
  * ==================================================================
  * 契约见 docs/ARCHITECTURE.md §4.1
- * action：login | updateProfile | submitCampusAuth | bindPhone | getUser | updateLocation
+ * action：login | updateProfile | submitCampusAuth | withdrawCampusAuth | bindPhone | getUser | updateLocation
  *
  * ⚠️ 约定：断言消息里带「⚠️ 偏差」前缀的，断言的是**当前实现的实际行为**，
  *    而不是文档/直觉期望的行为 —— 它们是本次测试记录下来的契约偏差，
@@ -282,6 +282,50 @@ module.exports = async function (t) {
   t.eq(t.user('o_buy').authStatus, 1, '管理员通知失败不影响认证提交结果')
 
   /* ==================================================================
+   * 组 5.1：withdrawCampusAuth —— 撤回审核中的认证（2026-12-19 新增）
+   * ================================================================== */
+  t.group('组 5.1 · withdrawCampusAuth：审核中可撤回并保留资料；非审核中 409；撤回后可重新提交')
+
+  t.seed({ buyAuth: 0 })
+  await t.call('login', 'o_buy', 'submitCampusAuth', {
+    realName: '小明', studentNo: '2021', campus: '示范大学', college: '信息学院',
+    major: '移动应用开发', authImages: ['f1']
+  })
+  t.eq(t.user('o_buy').authStatus, 1, '提交后 authStatus=1（审核中）')
+  r = await t.call('login', 'o_buy', 'withdrawCampusAuth', {})
+  t.eq(r.code, 0, '审核中撤回成功')
+  t.eq(r.data.authStatus, 0, '出参 { authStatus: 0 }')
+  t.eq(t.user('o_buy').authStatus, 0, '★ authStatus 落库为 0（不再是只改前端的假撤回）')
+  t.eq(t.user('o_buy').authRemark, '', 'authRemark 清空')
+  t.eq(t.user('o_buy').authTime, null, 'authTime 清空')
+  t.eq(t.user('o_buy').realName, '小明', '★ 撤回保留已填真实姓名（表单可回填）')
+  t.eq(t.user('o_buy').studentNo, '2021', '撤回保留学号')
+  t.eq(t.user('o_buy').college, '信息学院', '撤回保留学院')
+  t.eq(t.user('o_buy').major, '移动应用开发', '撤回保留专业')
+  t.eq(JSON.stringify(t.user('o_buy').authImages), '["f1"]', '撤回保留证件照 fileID')
+  r = await t.call('login', 'o_buy', 'submitCampusAuth', { realName: '小明', studentNo: '2022', authImages: ['f2'] })
+  t.eq(r.code, 0, '★ 撤回后重新提交成功（修复前必被 409「审核中」卡死）')
+  t.eq(t.user('o_buy').authStatus, 1, '重新提交后回到审核中')
+  t.eq(t.user('o_buy').studentNo, '2022', '重新提交的资料覆盖旧值')
+
+  t.seed({ buyAuth: 0 })
+  r = await t.call('login', 'o_buy', 'withdrawCampusAuth', {})
+  t.eq(r.code, 409, '未提交（0）就撤回 → 409')
+  t.eq(t.user('o_buy').authStatus, 0, '状态保持 0')
+  t.seed({ buyAuth: 2 })
+  r = await t.call('login', 'o_buy', 'withdrawCampusAuth', {})
+  t.eq(r.code, 409, '已通过（2）撤回 → 409')
+  t.eq(t.user('o_buy').authStatus, 2, '已通过状态不被撤回改写')
+  t.seed({ buyAuth: 3 })
+  r = await t.call('login', 'o_buy', 'withdrawCampusAuth', {})
+  t.eq(r.code, 409, '已驳回（3）撤回 → 409')
+  t.eq(t.user('o_buy').authStatus, 3, '已驳回状态不被撤回改写')
+  r = await t.call('login', 'o_ghost', 'withdrawCampusAuth', {})
+  t.eq(r.code, 401, '未注册用户撤回 → 401')
+  r = await t.callRaw('login', { action: 'withdrawCampusAuth' })
+  t.eq(r.code, 401, '无登录态撤回 → 401')
+
+  /* ==================================================================
    * 组 6：bindPhone —— code 换号成功落库 / 换取失败降级
    * ================================================================== */
   t.group('组 6 · bindPhone：换号成功落库 + 无凭证与换取失败都降级不阻断')
@@ -436,4 +480,25 @@ module.exports = async function (t) {
 
   t.log('⚠️ login 记录的契约偏差：① 并发首登两个请求都返回 isNew=true（实际只注册了一个）；' +
     '② submitCampusAuth 在 authStatus 1/2 时返回 400 而非 §4.0 规定的 409。')
+
+  /* ==================================================================
+   * 组 10 · B52：零宽字符昵称不能通过非空校验；正文零宽字符清洗
+   * ================================================================== */
+  t.group('组 10 · B52 零宽昵称：纯 U+200B → 400；带可见文字清洗后落库')
+
+  t.seed()
+  r = await t.call('login', 'o_buy', 'updateProfile', { nickName: '\u200B' })
+  t.eq(r.code, 400, '★ 昵称只填零宽空格 U+200B → 400（B52）')
+  t.ok(/昵称/.test(r.msg), '零宽昵称文案指明昵称', r.msg)
+  t.ok(t.user('o_buy').nickName !== '\u200B', '原昵称未被改成零宽字符')
+  r = await t.call('login', 'o_buy', 'updateProfile', { nickName: '\u200B小明\u200B' })
+  t.eq(r.code, 0, '昵称含可见文字可保存')
+  t.eq(t.user('o_buy').nickName, '小明', '★ 昵称首尾零宽字符被清洗后落库')
+  r = await t.call('login', 'o_buy', 'updateProfile', { nickName: '\u200D' })
+  t.eq(r.code, 400, '昵称只填 ZWJ(U+200D) → 400')
+  // emoji ZWJ 序列必须保留：👨‍👩‍👧 = U+1F468 U+200D U+1F469 U+200D U+1F467
+  const family = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}'
+  r = await t.call('login', 'o_buy', 'updateProfile', { nickName: family })
+  t.eq(r.code, 0, '组合 emoji 昵称（含 ZWJ）可保存')
+  t.eq(t.user('o_buy').nickName, family, '★ emoji 组合里的 ZWJ 不被误删（保留 👨‍👩‍👧）')
 }

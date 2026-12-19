@@ -126,7 +126,14 @@
 .rv-card__foot {
   display: flex;
   justify-content: flex-end;
+  align-items: center;
+  gap: 20rpx;
   margin-top: 20rpx;
+}
+.rv-card__report {
+  padding: 8rpx 12rpx;
+  font-size: var(--fs-mini);
+  color: var(--c-t3);
 }
 
 /* 匿名评价的灰色默认头像 */

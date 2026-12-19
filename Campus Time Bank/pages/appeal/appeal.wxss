@@ -19,6 +19,38 @@
   line-height: 1.6;
 }
 
+.ap-targets { margin-top: 8rpx; }
+.ap-target {
+  margin-top: 12rpx;
+  padding: 18rpx 20rpx;
+  border: 2rpx solid var(--c-line, #EEE);
+  border-radius: 14rpx;
+  background: #fff;
+}
+.ap-target--on {
+  border-color: var(--c-primary);
+  background: var(--c-primary-l, #E8F7F1);
+}
+.ap-target__head {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+}
+.ap-target__type { flex-shrink: 0; margin-right: 12rpx; }
+.ap-target__title {
+  flex: 1;
+  color: var(--c-t1);
+  font-size: var(--fs-body);
+  font-weight: 600;
+  line-height: 1.5;
+}
+.ap-target__time {
+  display: block;
+  margin-top: 8rpx;
+  color: var(--c-t3);
+  font-size: 22rpx;
+}
+
 .ap-textarea {
   width: 100%;
   min-height: 200rpx;

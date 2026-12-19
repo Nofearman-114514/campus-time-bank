@@ -7,6 +7,7 @@
  * ------------------------------------------------------------------
  */
 const { CREDIT_LEVELS, CREDIT_RULES, BADGES, BADGE_MAP } = require('./constants')
+const { toDate } = require('./util')
 
 /** 初始信用分 */
 const BASE_SCORE = 100
@@ -43,7 +44,9 @@ function weightedRating(reviews) {
   let ss = 0
   const now = Date.now()
   list.forEach(r => {
-    const t = r.createTime ? new Date(String(r.createTime).replace(/-/g, '/').replace(/T/, ' ')).getTime() : now
+    // 统一走 util.toDate：云端返回的 UTC ISO 串要按带时区处理，不能当本地时间
+    const d = r.createTime ? toDate(r.createTime) : null
+    const t = d && !isNaN(d.getTime()) ? d.getTime() : now
     const days = Math.max(0, (now - t) / 86400000)
     const w = Math.pow(0.9, days)
     sw += w

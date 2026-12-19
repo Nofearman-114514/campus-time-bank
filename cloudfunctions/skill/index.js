@@ -13,7 +13,7 @@ const {
   now, getOpenId, getUser, requireVerified,
   parsePage, paginateQuery,
   authorSnapshot, publicUser,
-  assertInsideCampus, checkText, SEC_SCENE
+  assertInsideCampus, checkText, SEC_SCENE, cleanText
 } = require('./shared')
 
 /* ============================ 常量 ============================ */
@@ -26,6 +26,7 @@ const DEFAULT_RADIUS = 3000
 const MIN_RADIUS = 100
 const MAX_RADIUS = 50000
 const MAX_PRICE = 999
+const MAX_DURATION = 1440   // 最长 24 小时（B56：后端此前对 duration 只校验 >0，99999 也能过）
 const MAX_TITLE = 30
 const MAX_DESC = 500
 const MAX_IMAGES = 3
@@ -37,10 +38,10 @@ const BLOCKING_ORDER_STATUS = ['waiting', 'ongoing', 'confirming']
 
 /* ============================ 工具 ============================ */
 
-const str = v => (v === undefined || v === null ? '' : String(v).trim())
+const str = v => (v === undefined || v === null ? '' : cleanText(v).trim())
 const cut = (s, n) => (s.length > n ? s.slice(0, n) : s)
 /** 去除首尾空白并折叠连续空白（与 Campus Time Bank/utils/util.js 的 trimAll 行为一致） */
-const trimAll = v => String(v == null ? '' : v).trim().replace(/\s+/g, ' ')
+const trimAll = v => cleanText(v).trim().replace(/\s+/g, ' ')
 
 function requireOpenId() {
   const openid = getOpenId()
@@ -48,8 +49,17 @@ function requireOpenId() {
   return openid
 }
 
-/** 正则模糊匹配（options i = 忽略大小写） */
-const like = q => db.RegExp({ regexp: q, options: 'i' })
+/**
+ * 转义正则元字符（B50）：用户搜索词必须按「字面」匹配。
+ * 原先 `like` 直接把关键词塞进 db.RegExp：搜 `吉他(` / `*` 会让云函数 500，
+ * 搜 `.*` / `^` / `$` 会命中全部，`吉他|摄影` 会变成 OR。admin 的搜索早已有 escapeReg。
+ */
+function escapeReg(s) {
+  return String(s == null ? '' : s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** 正则模糊匹配（options i = 忽略大小写；关键词先转义，按字面匹配） */
+const like = q => db.RegExp({ regexp: escapeReg(q), options: 'i' })
 
 /** 数组字段清洗：去空、去重、限量 */
 function cleanArray(v, max, itemMax) {
@@ -156,6 +166,29 @@ function withCondition(where, extra) {
   return _.and([where, extra])
 }
 
+/**
+ * 封禁用户（users.status = 0）的技能对外不可见、不可收藏、不可下单（B07）。
+ * 不做数据冗余：封禁状态永远以 users 集合为准，解封后技能自然恢复展示。
+ */
+async function bannedAuthorIds() {
+  try {
+    const res = await db.collection(C.USERS).where({ status: 0 }).limit(100).get()
+    return (res.data || []).map(u => u._openid).filter(Boolean)
+  } catch (e) {
+    return []
+  }
+}
+
+async function isAuthorBanned(openid) {
+  if (!openid) return false
+  try {
+    const u = await getUser(openid)
+    return !!u && Number(u.status) === 0
+  } catch (e) {
+    return false
+  }
+}
+
 /** 排序权重（置顶优先） */
 function orderOf(sort) {
   switch (sort) {
@@ -181,10 +214,14 @@ async function actionList(event) {
   // 把 authorId 透传进 buildConds —— §4.2 声明支持、mock.js 也支持，
   //   只传 forceStatus1 会让「按作者筛选」在云端静默失效，必须把 authorId 一并透传
   //   （离线演示能按作者筛、真机不能，属 mock/云端行为分叉）。
-  const where = combine(buildConds(event, {
+  const conds = buildConds(event, {
     forceStatus1: true,
     authorId: str(event.authorId)
-  }))
+  })
+  // ★ 封禁用户的技能不在广场展示（B07；与详情/收藏/下单口径一致）
+  const banned = await bannedAuthorIds()
+  if (banned.length) conds.push({ authorId: _.nin(banned) })
+  const where = combine(conds)
 
   /* ---------- 附近：geoNear（结果自带 distance，且天然按距离升序） ---------- */
   const geo = sort === 'near' ? parseGeo(event) : null
@@ -256,6 +293,10 @@ async function actionDetail(event) {
     skill = (alt.data && alt.data[0]) || null
   }
   if (!skill) throw bizError(404, '技能不存在或已被删除')
+  // ★ 封禁用户的技能：即使拿到直链也不可查看（B07）
+  if (await isAuthorBanned(skill.authorId)) {
+    throw bizError(409, '发布者账号已被封禁，该技能暂不可见')
+  }
 
   const openid = getOpenId()
   const isOwner = !!openid && skill.authorId === openid
@@ -306,6 +347,24 @@ async function actionDetail(event) {
 async function actionCreate(event) {
   const user = await requireVerified()
 
+  /*
+   * ★ B51 发布幂等键：前端发布页每次进入生成一个 clientToken，同一次发布尝试（含网络重试）
+   *   复用同一个 token；若该作者已用此 token 建过技能，直接返回原 id，不再重复创建。
+   */
+  const clientToken = String(event.clientToken || '').trim().slice(0, 80)
+  if (clientToken) {
+    try {
+      const dup = await db.collection(C.SKILLS)
+        .where({ authorId: user._openid, clientToken })
+        .limit(1)
+        .get()
+      const existed = (dup.data || [])[0]
+      if (existed) return { id: existed._id, duplicate: true }
+    } catch (e) {
+      console.warn('[skill.create] clientToken 幂等查询失败，继续正常发布：', (e && e.message) || e)
+    }
+  }
+
   const type = SKILL_TYPES.indexOf(str(event.type)) > -1 ? str(event.type) : 'offer'
 
   const titleRaw = str(event.title)
@@ -333,10 +392,11 @@ async function actionCreate(event) {
   assert(isFinite(price) && price >= 1 && price <= MAX_PRICE, `时间币数需为 1~${MAX_PRICE} 的整数`)
   assert(Math.floor(price) === price, `时间币数需为 1~${MAX_PRICE} 的整数`)
 
-  // 时长：正整数分钟
+  // 时长：1~1440 分钟（B56：补上限；保留旧行为 —— 小数四舍五入到整数分钟）
   const duration = Number(event.duration)
-  assert(isFinite(duration) && duration > 0, '服务时长必须大于 0')
-  const durationInt = Math.round(duration)
+  assert(isFinite(duration) && duration > 0 && duration <= MAX_DURATION,
+    `服务时长需为 1~${MAX_DURATION} 分钟`)
+  const durationInt = Math.max(1, Math.round(duration))
 
   const geo = parseGeo(event)
 
@@ -352,6 +412,7 @@ async function actionCreate(event) {
   const doc = {
     _openid: user._openid,
     authorId: user._openid,
+    clientToken,
     authorInfo: authorSnapshot(user),
     type,
     title,
@@ -411,6 +472,20 @@ async function actionUpdate(event) {
 
   const data = { updateTime: now() }
 
+  /*
+   * 上下架（软切换）：只允许作者在「上架中(1) / 已下架(0)」之间切换。
+   * ★ 以前这里完全没读 event.status：前端点「下架」发 status:0，云端照旧返回
+   *   { ok: true }，于是 toast「已下架」但记录原封不动（2026-12-19 实测）。
+   * ★ 不允许借 update 设成 2/3/4（已完成 / 违规下架 / 待审核）：那会绕过审核。
+   * ★ 已被违规下架(3)或待审核(4)的技能不能自己重新上架，只能走申诉/审核。
+   */
+  if (event.status !== undefined && event.status !== null && String(event.status) !== '') {
+    const nextStatus = Number(event.status)
+    assert(nextStatus === 0 || nextStatus === 1, '技能状态参数不正确')
+    assert(skill.status === 0 || skill.status === 1, '该技能当前状态不支持上下架', 409)
+    data.status = nextStatus
+  }
+
   if (event.type !== undefined) {
     data.type = SKILL_TYPES.indexOf(str(event.type)) > -1 ? str(event.type) : skill.type
   }
@@ -446,8 +521,9 @@ async function actionUpdate(event) {
 
   if (event.duration !== undefined) {
     const duration = Number(event.duration)
-    assert(isFinite(duration) && duration > 0, '服务时长必须大于 0')
-    data.duration = Math.round(duration)
+    assert(isFinite(duration) && duration > 0 && duration <= MAX_DURATION,
+      `服务时长需为 1~${MAX_DURATION} 分钟`)
+    data.duration = Math.max(1, Math.round(duration))
   }
 
   if (event.images !== undefined) data.images = cleanArray(event.images, MAX_IMAGES, 500)
@@ -553,6 +629,8 @@ async function actionCollect(event) {
   if (!skill) throw bizError(404, '技能不存在')
   // 已下架的技能不再允许收藏（与 list 只出上架技能的口径一致）
   assert(skill.status === 1, '该技能已下架，无法收藏', 409)
+  // ★ 封禁用户的技能不可收藏（B07）
+  assert(!(await isAuthorBanned(skill.authorId)), '发布者账号已被封禁，无法收藏该技能', 409)
   assert(skill.authorId !== openid, '不能收藏自己发布的技能', 400)
 
   const existed = await db.collection(C.FAVORITES)

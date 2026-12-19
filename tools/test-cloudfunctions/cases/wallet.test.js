@@ -38,12 +38,12 @@ module.exports = async function (t) {
   t.eq(r.data.frozenCoins, 0, 'frozenCoins 冻结额')
   t.eq(r.data.totalEarned, 12, 'totalEarned 来自 users 文档')
   t.eq(r.data.totalSpent, 14, 'totalSpent 来自 users 文档')
-  t.eq(r.data.income7d, 6, 'income7d = income 3 + unfreeze 3（freeze 只是锁定，不算收入）')
+  t.eq(r.data.income7d, 3, '★ income7d 只算真正收入 income 3（unfreeze 3 是解冻退回，不算收入；B38）')
   t.eq(r.data.expense7d, 2, 'expense7d = 2')
   t.eq(Object.keys(r.data).sort().join(','), 'coins,expense7d,frozenCoins,income7d,totalEarned,totalSpent', 'info 返回 6 个字段，与契约一致')
 
   t.eq(t.logs('o_buy').filter(l => ['income', 'bonus', 'unfreeze', 'refund'].indexOf(l.type) > -1).reduce((n, l) => n + l.amount, 0), 11, '全部收入类流水合计 11（含 10 天前的 bonus 5）')
-  t.eq(r.data.income7d, 6, '★ 近 7 天只算窗口内的 6，10 天前的 bonus 被排除（按 createTime 范围过滤）')
+  t.eq(r.data.income7d, 3, '★ 近 7 天只算窗口内的真正收入 3（unfreeze 不算；10 天前的 bonus 被 createTime 范围排除）')
 
   /* ==================================================================
    * 组 12：wallet.logs
@@ -82,13 +82,13 @@ module.exports = async function (t) {
   t.eq(st.code, 0, 'wallet.stats 调用成功')
   t.eq(st.data.trend.length, 7, 'trend 固定 7 个数据点（lastNDays(7) 骨架）')
   t.ok(/^\d{1,2}\/\d{1,2}$/.test(st.data.trend[0].date), "trend[].date 形如 '6/14'（与 mock 一致）", st.data.trend[0].date)
-  t.eq(st.data.trend[6].income, 6, '今天 income = 3 + 3 = 6')
+  t.eq(st.data.trend[6].income, 3, '★ 今天 income 只算服务收入 3（unfreeze 3 不算收入；B38）')
   t.eq(st.data.trend[6].expense, 2, '今天 expense = 2')
   t.eq(st.data.trend[0].income, 0, '7 天前无流水 → 0（骨架补零，不是缺项）')
   t.eq(st.data.trend[0].expense, 0, '7 天前 expense → 0')
-  t.eq(st.data.trend.reduce((n, d) => n + d.income, 0), 6, '7 天收入合计 = 6')
+  t.eq(st.data.trend.reduce((n, d) => n + d.income, 0), 3, '7 天收入合计 = 3（不含解冻退回）')
   t.eq(st.data.trend.reduce((n, d) => n + d.expense, 0), 2, '7 天支出合计 = 2')
-  t.eq(st.data.trend[6].income - st.data.trend[1].income, 6, '窗口内但当日无流水的日期补 0（不是缺项）')
+  t.eq(st.data.trend[6].income - st.data.trend[1].income, 3, '窗口内但当日无流水的日期补 0（不是缺项）')
   t.eq(st.data.trend[1].income + st.data.trend[5].income, 0, '第 2~6 天（今天之外）均无流水 → 0')
 
   t.eq(st.data.byCategory.length, 2, 'byCategory 只有 2 个分类（waiting 单不计入）')
@@ -97,6 +97,18 @@ module.exports = async function (t) {
   t.eq(st.data.byCategory[1].name, '学业辅导', '第二项是学业辅导')
   t.eq(st.data.byCategory[1].value, 2, '学业辅导合计 2')
   t.eq(st.data.byCategory.reduce((n, c) => n + c.value, 0), 8, '分类合计 = 已完成订单支出总额 8')
+
+  // B38：refund 退回同样不算收入；expense/settle 才算支出
+  t.store().wallet_logs.push({
+    _id: 'w7', _openid: 'o_buy', type: 'refund', amount: 4, balance: 12, frozen: 0,
+    orderId: '', orderNo: '', remark: '售后退回', createTime: new Date()
+  })
+  st = await t.call('wallet', 'o_buy', 'stats', {})
+  t.eq(st.data.trend[6].income, 3, '★ refund 退回也不算收入（trend 仍为 3）')
+  t.eq(st.data.trend[6].expense, 2, 'refund 也不影响支出')
+  r = await t.call('wallet', 'o_buy', 'info', {})
+  t.eq(r.data.income7d, 3, '★ refund 退回不算 income7d')
+  t.eq(r.data.expense7d, 2, 'refund 退回不算 expense7d')
 
   t.eq((await t.call('wallet', 'o_ghost', 'info', {})).code, 401, '未注册用户 → 401')
   t.eq((await t.call('wallet', 'o_buy', 'nope')).code, 400, '未知 action → 400')

@@ -10,11 +10,17 @@ const constants = require('../../utils/constants')
 const util = require('../../utils/util')
 const envList = require('../../envList')
 
-const VERSION = '0.6.3'
+const VERSION = '0.6.9'
+
+/**
+ * 校园服务站完整地址（B41）：页面展示与点击复制共用同一份，避免「显示有 203 室、复制少了 203 室」。
+ */
+const ADDRESS_TEXT = '广东职业技术学院 · 学生活动中心 2 楼 203 室（时间银行校园服务站）'
 
 Page({
   data: {
     version: VERSION,
+    addressText: ADDRESS_TEXT,
     /*
      * ★ 运行模式：答辩演示时一眼看出用的是模拟数据还是真实云环境。
      *
@@ -149,7 +155,7 @@ Page({
 
   /** 复制校园服务站地址 */
   onCopyAddress() {
-    util.copyText('广东职业技术学院 · 学生活动中心 2 楼（时间银行校园服务站）', '地址已复制')
+    util.copyText(ADDRESS_TEXT, '地址已复制')
   },
 
   /** → 信用分详情 */

@@ -43,11 +43,11 @@
         <view class="tag-pick">
           <view
             wx:for="{{tags}}"
-            wx:key="*this"
-            class="tag-pick__item {{selectedTags.indexOf(item) > -1 ? 'tag-pick__item--on' : ''}}"
-            data-tag="{{item}}"
+            wx:key="text"
+            class="tag-pick__item {{item.on ? 'tag-pick__item--on' : ''}}"
+            data-tag="{{item.text}}"
             bindtap="onToggleTag"
-          >{{item}}</view>
+          >{{item.text}}</view>
         </view>
       </view>
 

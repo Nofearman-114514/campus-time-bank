@@ -142,16 +142,34 @@ App({
   /**
    * 登录（并发合并：同时多次调用只会真正请求一次）
    * @param {Boolean} force 强制重新拉取
+   * @param {Boolean} fresh 写后强制最新（★ N-03）：不复用写前发起的在途任务；
+   *                        若已有在途任务，先等它结束，再发一次新的 login。
    * @returns {Promise<Object>} user
    */
-  login(force) {
+  login(force, fresh) {
     const g = this.globalData
     if (!force && g.userInfo && g.openid) return Promise.resolve(g.userInfo)
-    if (!force && g._loginTask) return g._loginTask
+    // ★ P-03：任何在途登录（含 force 刷新）都复用同一个任务 ——
+    //   app.onShow 与页面 onShow 几乎同时触发 refreshUser 时只发一次 login。
+    if (g._loginTask && !fresh) return g._loginTask
+    /*
+     * ★ N-03：写操作（改资料/提交认证/撤回认证）完成后必须拿写后的最新 user：
+     *   · 普通调用仍在途合并（上面的 !fresh return）；
+     *   · fresh=true 时**直接新发请求、不再 await 旧任务**（旧任务可能拖到超时，串行等会让保存/提交按钮多等一倍）；
+     *   · 每次 login 带递增代次 _loginGen；旧任务回来发现自己已被 fresh 取代时，
+     *     **不写 userInfo/openid/role/isAdmin/isDebugger/config、不 emit、也不清 _loginTask**，
+     *     从根上避免「旧快照覆盖本地已确认状态」。
+     */
+    const gen = (this._loginGen || 0) + 1
+    this._loginGen = gen
 
     const api = require('./utils/api')
     const task = api.login.login({})
       .then(res => {
+        if (this._loginGen !== gen) {
+          // 已被更新的 fresh 任务取代：丢弃旧快照，不做任何全局写入/事件
+          return g.userInfo || (res && res.user) || null
+        }
         g.userInfo = res.user || null
         g.openid = (res.user && res.user._openid) || ''
         // 角色是包含关系：debugger（调试员/校方） ⊃ admin（管理员/学生）
@@ -160,12 +178,13 @@ App({
         g.isDebugger = r === 'debugger'
         g.role = r
         if (res.config) g.config = Object.assign(g.config, res.config)
-        g._loginTask = null
+        if (g._loginTask === task) g._loginTask = null
         this.emit('userChange', g.userInfo)
         return g.userInfo
       })
       .catch(err => {
-        g._loginTask = null
+        // 旧任务被取代后失败：不许清掉新任务的 _loginTask，只把错误抛给它自己的调用方
+        if (g._loginTask === task) g._loginTask = null
         throw err
       })
 
@@ -173,9 +192,12 @@ App({
     return task
   },
 
-  /** 强制刷新用户信息（不改变登录态） */
-  refreshUser() {
-    return this.login(true)
+  /**
+   * 强制刷新用户信息（不改变登录态）
+   * @param {Boolean} fresh true=写后强制最新：不复用写前在途任务（★ N-03）；默认 false 保持在途合并
+   */
+  refreshUser(fresh) {
+    return this.login(true, fresh)
   },
 
   /**
@@ -224,11 +246,16 @@ App({
   /** 是否管理员（带缓存，首次会请求）—— 管理员与调试员都算 */
   async isAdminUser() {
     if (this.globalData.isAdmin) return true
+    // ★ P-03：非管理员结果做短 TTL 负缓存，避免普通用户每次进「我的」都多打一次 admin.check；
+    //   已登录才缓存（未登录时 openid 为空，登录完成后需要重新判断）；30s 后自动复查。
+    const now = Date.now()
+    if (this._adminCheckedAt && now - this._adminCheckedAt < 30000) return false
     const api = require('./utils/api')
     try {
       const res = await api.admin.check({})
       this.globalData.isAdmin = !!res.isAdmin
       this.globalData.isDebugger = !!res.isDebugger
+      this._adminCheckedAt = this.globalData.openid ? Date.now() : 0
       return this.globalData.isAdmin
     } catch (e) {
       return false
@@ -347,21 +374,33 @@ App({
    */
   async refreshTabBadge() {
     // 未登录时不必请求
-    if (!this.globalData.openid) return
+    if (!this.globalData.openid) return null
+    // ★ P-03：并发合并 —— 同一时刻多个页面/操作调用只发一份 order.counts + unreadTotal；
+    //   返回 { counts, unread } 供页面复用（order/list 的待办数、mine 的未读数不再重复请求）。
+    if (this._badgeTask) return this._badgeTask
     const api = require('./utils/api')
-    try {
-      const [counts, unread] = await Promise.all([
-        api.order.counts({}).catch(() => null),
-        api.message.unreadTotal({}).catch(() => null)
-      ])
-      const todo = counts ? (counts.waiting || 0) + (counts.confirming || 0) : 0
-      const msg = unread ? (unread.chat || 0) + (unread.notice || 0) : 0
-      const pages = getCurrentPages()
-      const cur = pages[pages.length - 1]
-      if (cur && typeof cur.getTabBar === 'function' && cur.getTabBar()) {
-        cur.getTabBar().setData({ badge: { 1: todo, 3: msg > 99 ? 99 : msg } })
+    const task = (async () => {
+      try {
+        const [counts, unread] = await Promise.all([
+          api.order.counts({}).catch(() => null),
+          api.message.unreadTotal({}).catch(() => null)
+        ])
+        const todo = counts ? (counts.waiting || 0) + (counts.confirming || 0) : 0
+        const msg = unread ? (unread.chat || 0) + (unread.notice || 0) : 0
+        const pages = getCurrentPages()
+        const cur = pages[pages.length - 1]
+        if (cur && typeof cur.getTabBar === 'function' && cur.getTabBar()) {
+          cur.getTabBar().setData({ badge: { 1: todo, 3: msg > 99 ? 99 : msg } })
+        }
+        return { counts: counts || null, unread: unread || null }
+      } catch (e) {
+        return null
+      } finally {
+        if (this._badgeTask === task) this._badgeTask = null
       }
-    } catch (e) { /* 角标失败不影响主流程 */ }
+    })()
+    this._badgeTask = task
+    return task
   },
 
   /* ================================================================

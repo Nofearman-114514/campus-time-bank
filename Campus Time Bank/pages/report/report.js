@@ -16,6 +16,22 @@ const constants = require('../../utils/constants')
 const MAX_IMAGES = 3
 const MAX_REMARK = 200
 
+/**
+ * 微信 API 失败对象常是 { errMsg }（没有 message）；直接 e.message 会 toast(undefined) 静默失败（B30）。
+ */
+function errText(e, fallback) {
+  if (!e) return fallback || ''
+  if (typeof e === 'string') return e
+  return e.message || e.errMsg || e.msg || fallback || ''
+}
+
+/** 安全解码 URL 参数（F-02 加固）：已解码 / 畸形 % 深链不抛 URIError */
+function safeDecode(v) {
+  const s = v === undefined || v === null ? '' : String(v)
+  if (s.indexOf('%') < 0) return s
+  try { return decodeURIComponent(s) } catch (e) { return s }
+}
+
 Page({
   data: {
     /* 被举报对象 */
@@ -41,14 +57,14 @@ Page({
 
   onLoad(options) {
     const opt = options || {}
-    const targetType = decodeURIComponent(opt.targetType || 'skill')
+    const targetType = safeDecode(opt.targetType || 'skill')
 
     this.setData({
       targetType: targetType,
       targetTypeText: constants.REPORT_TARGET[targetType] || '内容',
-      targetId: decodeURIComponent(opt.targetId || ''),
-      targetTitle: decodeURIComponent(opt.targetTitle || ''),
-      targetUserId: decodeURIComponent(opt.targetUserId || ''),
+      targetId: safeDecode(opt.targetId || ''),
+      targetTitle: safeDecode(opt.targetTitle || ''),
+      targetUserId: safeDecode(opt.targetUserId || ''),
       mockMode: !!getApp().globalData.MOCK
     })
   },
@@ -83,7 +99,10 @@ Page({
       if (!paths || !paths.length) return
       this.setData({ images: this.data.images.concat(paths).slice(0, MAX_IMAGES) })
     } catch (e) {
-      util.toast(e.message)
+      // ★ B30：取消（chooseImage 已消化为 []）不报错；权限/系统失败给出明确提示
+      const msg = errText(e, '')
+      if (/cancel/i.test(msg)) return
+      util.toast(msg || '选择图片失败，请重试')
     }
   },
 
@@ -104,59 +123,69 @@ Page({
    * 提交
    * ================================================================ */
   async onSubmit() {
-    if (this.data.submitting) return
-    if (this.data.reasonIndex < 0) {
-      util.toast('请选择举报原因')
-      return
-    }
-    if (!this.data.targetId) {
-      util.toast('缺少举报对象，请返回重试')
-      return
-    }
-
-    const ok = await util.confirm('确认提交举报吗？我们会尽快核实处理', '提交确认')
-    if (!ok) return
-
-    this.setData({ submitting: true })
-    const app = getApp()
+    // ★ B51：入口锁覆盖 confirm / 上传 / 提交 / 900ms 跳转窗口，连点只会提交一次
+    if (this.data.submitting || this._submitting) return
+    this._submitting = true
+    let navigated = false
     try {
-      /* 1. 上传凭证（MOCK 模式跳过） */
-      let images = []
-      if (this.data.images.length) {
-        if (app.globalData.MOCK) {
-          images = this.data.images.slice()
-        } else {
-          util.loading('上传凭证中')
-          images = []
-          for (let i = 0; i < this.data.images.length; i++) {
-            images.push(await util.uploadFile(this.data.images[i], 'report'))
-          }
-          util.hideLoading()
-        }
+      if (this.data.reasonIndex < 0) {
+        util.toast('请选择举报原因')
+        return
+      }
+      if (!this.data.targetId) {
+        util.toast('缺少举报对象，请返回重试')
+        return
       }
 
-      /* 2. 提交举报 */
-      await api.skill.report({
-        targetType: this.data.targetType,
-        targetId: this.data.targetId,
-        targetTitle: this.data.targetTitle,
-        targetUserId: this.data.targetUserId,
-        reason: this.data.reason,
-        remark: util.trimAll(this.data.remark),
-        images: images
-      })
+      const ok = await util.confirm('确认提交举报吗？我们会尽快核实处理', '提交确认')
+      if (!ok) return
 
-      util.toastOk('举报已提交')
-      setTimeout(() => wx.navigateBack(), 900)
-    } catch (e) {
-      util.hideLoading()
-      util.toast(e.message)
+      this.setData({ submitting: true })
+      const app = getApp()
+      let phase = 'submit'
+      try {
+        /* 1. 上传凭证（MOCK 模式跳过） */
+        let images = []
+        if (this.data.images.length) {
+          if (app.globalData.MOCK) {
+            images = this.data.images.slice()
+          } else {
+            phase = 'upload'
+            util.loading('上传凭证中')
+            images = []
+            for (let i = 0; i < this.data.images.length; i++) {
+              images.push(await util.uploadFile(this.data.images[i], 'report'))
+            }
+            util.hideLoading()
+            phase = 'submit'
+          }
+        }
+
+        /* 2. 提交举报 */
+        await api.skill.report({
+          targetType: this.data.targetType,
+          targetId: this.data.targetId,
+          targetTitle: this.data.targetTitle,
+          targetUserId: this.data.targetUserId,
+          reason: this.data.reason,
+          remark: util.trimAll(this.data.remark),
+          images: images
+        })
+
+        util.toastOk('举报已提交')
+        // 成功：保持锁定到返回上一页
+        navigated = true
+        setTimeout(() => wx.navigateBack(), 900)
+      } catch (e) {
+        util.hideLoading()
+        // ★ B30：图片上传失败给「图片上传失败，请重试」；其它错误也兜底到 errMsg
+        util.toast(errText(e, phase === 'upload' ? '图片上传失败，请重试' : '提交失败，请重试'))
+      }
     } finally {
-      this.setData({ submitting: false })
+      if (!navigated) {
+        this._submitting = false
+        this.setData({ submitting: false })
+      }
     }
-  },
-
-  onShareAppMessage() {
-    return { title: '校园时间银行 · 用技能换技能', path: '/pages/square/square' }
   }
 })

@@ -189,4 +189,44 @@ module.exports = async function (t) {
   t.eq(r.code, 400, '★ result 只能是 1/2，非法值报 400（不静默当驳回）', r.msg)
 
   t.fake.__secReset()
+
+  /* ==================================================================
+   * 组 5 · 刁钻边界：B55 申诉窗口 7×24h / B52 零宽申诉理由
+   * ================================================================== */
+  t.group('组 5 · 刁钻边界：B55 严格 7×24h 窗口 / B52 零宽申诉理由')
+
+  // 7 天 1 小时前：旧实现 floor(天数)=7 会放行；新实现必须 409
+  t.seed()
+  t.fake.__secReset()
+  t.store().credit_logs = [{
+    _id: 'cl_71h', _openid: 'o_buy', change: -10, score: 100,
+    reason: 'report_valid', reasonText: '举报核实成立', orderId: '',
+    createTime: Date.now() - (7 * 24 + 1) * 3600000
+  }]
+  r = await t.call('user', 'o_buy', 'appealCreate', { type: 'credit', targetId: 'cl_71h', reason: '第 7 天零 1 小时' })
+  t.eq(r.code, 409, '★ 7 天 1 小时前 → 409（B55：不再按 floor(天数) 多放近 24 小时）')
+  t.ok(/7 天/.test(r.msg), '窗口期文案不变', r.msg)
+
+  // 6 天 23 小时前：仍可申诉
+  t.seed()
+  t.fake.__secReset()
+  t.store().credit_logs = [{
+    _id: 'cl_623h', _openid: 'o_buy', change: -10, score: 100,
+    reason: 'report_valid', reasonText: '举报核实成立', orderId: '',
+    createTime: Date.now() - (7 * 24 - 1) * 3600000
+  }]
+  r = await t.call('user', 'o_buy', 'appealCreate', { type: 'credit', targetId: 'cl_623h', reason: '还在 7 天内' })
+  t.eq(r.code, 0, '6 天 23 小时前仍在窗口内 → 成功')
+
+  // 零宽申诉理由
+  t.seed()
+  t.fake.__secReset()
+  mkDeductLog(1)
+  r = await t.call('user', 'o_buy', 'appealCreate', { type: 'credit', targetId: 'cl_deduct', reason: '\u200B' })
+  t.eq(r.code, 400, '★ 申诉理由只填零宽字符 U+200B → 400（B52）')
+  t.ok(/请填写申诉理由/.test(r.msg), '零宽理由文案正确', r.msg)
+  t.eq(appeals().length, 0, '零宽理由未落库')
+  r = await t.call('user', 'o_buy', 'appealCreate', { type: 'credit', targetId: 'cl_deduct', reason: '\u200B证据截图已上传\u200B' })
+  t.eq(r.code, 0, '理由含可见文字（带零宽字符）仍可提交')
+  t.eq(appeals()[0].reason, '证据截图已上传', '★ 申诉理由零宽字符被清洗后落库')
 }

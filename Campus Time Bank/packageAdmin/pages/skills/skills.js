@@ -52,6 +52,11 @@ Page({
     this.loadList(true)
   },
 
+  // ★ F-16：离开页面清掉防抖定时器
+  onUnload() {
+    if (this._debouncedSearch && this._debouncedSearch.cancel) this._debouncedSearch.cancel()
+  },
+
   onPullDownRefresh() {
     if (!this._isAdmin) return wx.stopPullDownRefresh()
     this.loadList(true).then(() => wx.stopPullDownRefresh()).catch(() => wx.stopPullDownRefresh())
@@ -66,20 +71,24 @@ Page({
    * 数据
    * ================================================================ */
   async loadList(reset) {
-    if (this._loading) return
-    this._loading = true
+    // ★ B15：loadMore 才防重；切状态 / 搜索 / 清关键词一律发新请求，用序号丢弃旧响应
+    if (!reset && (this.data.loading || this.data.loadingMore)) return
+    const seq = (this._listSeq = (this._listSeq || 0) + 1)
     const page = reset ? 1 : this.data.page + 1
-    this.setData(reset ? { loading: true } : { loadingMore: true })
+    const keyword = (this.data.keyword || '').trim()
+    const status = this.data.status
+    this.setData(reset ? { loading: true, loadingMore: false } : { loadingMore: true })
 
     try {
       const params = {
-        keyword: (this.data.keyword || '').trim(),
+        keyword,
         page,
         size: PAGE_SIZE
       }
-      if (this.data.status !== '') params.status = Number(this.data.status)
+      if (status !== '') params.status = Number(status)
 
       const res = (await api.admin.skills(params)) || {}
+      if (seq !== this._listSeq) return
       const fresh = (res.list || []).map(s => this.decorate(s))
       const list = reset ? fresh : this.data.list.concat(fresh)
       this.setData({
@@ -91,10 +100,9 @@ Page({
         loadingMore: false
       })
     } catch (e) {
+      if (seq !== this._listSeq) return
       this.setData({ loading: false, loadingMore: false })
       util.toast(e.message)
-    } finally {
-      this._loading = false
     }
   },
 

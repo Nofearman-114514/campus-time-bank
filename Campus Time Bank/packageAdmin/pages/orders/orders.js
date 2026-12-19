@@ -57,6 +57,11 @@ Page({
     this.loadList(true)
   },
 
+  // ★ F-16：离开页面清掉防抖定时器
+  onUnload() {
+    if (this._debouncedSearch && this._debouncedSearch.cancel) this._debouncedSearch.cancel()
+  },
+
   onPullDownRefresh() {
     if (!this._isAdmin) return wx.stopPullDownRefresh()
     this.loadDist()
@@ -72,8 +77,15 @@ Page({
    * 顶部统计条
    * ================================================================ */
   async loadDist() {
+    /*
+     * ★ B37：每次重新进入 / 下拉 / 切状态 / 搜索都重新尝试真实统计；
+     *   `_distFailed` 只代表「本次」失败，不能一次失败就永久改用当前页兜底。
+     */
+    const seq = (this._distSeq = (this._distSeq || 0) + 1)
+    this._distFailed = false
     try {
       const res = (await api.admin.stats({ range: 7 })) || {}
+      if (seq !== this._distSeq) return
       const dist = res.orderStatusDist || []
       const map = { waiting: 0, ongoing: 0, confirming: 0, finished: 0, canceled: 0, closed: 0 }
       let sum = 0
@@ -88,10 +100,14 @@ Page({
           count: o.v === '' ? sum : map[o.v]
         }))
       })
+      this._distFailed = false
     } catch (e) {
+      if (seq !== this._distSeq) return
       // 统计失败不影响列表：用已加载列表兜底（见 applyLocalDist）
-      console.warn('[orders] 状态统计获取失败', e.message)
+      console.warn('[orders] 状态统计获取失败', (e && (e.message || e.errMsg)) || e)
       this._distFailed = true
+      // 若列表已经加载过，立刻用当前数据兜底；若列表还在加载，loadList 完成时会再调用 applyLocalDist
+      if (this.data.list && this.data.list.length) this.applyLocalDist(this.data.list)
     }
   },
 
@@ -112,20 +128,26 @@ Page({
    * 列表
    * ================================================================ */
   async loadList(reset) {
-    if (this._loading) return
-    this._loading = true
+    // ★ B15：loadMore 才防重；切状态 / 搜索 / 清关键词一律发新请求，用序号丢弃旧响应
+    if (!reset && (this.data.loading || this.data.loadingMore)) return
+    // ★ B37：之前统计失败过 → 本次刷新（切状态 / 搜索 / 重新加载）顺手重试真实统计
+    if (reset && this._distFailed) this.loadDist()
+    const seq = (this._listSeq = (this._listSeq || 0) + 1)
     const page = reset ? 1 : this.data.page + 1
-    this.setData(reset ? { loading: true } : { loadingMore: true })
+    const keyword = (this.data.keyword || '').trim()
+    const status = this.data.status
+    this.setData(reset ? { loading: true, loadingMore: false } : { loadingMore: true })
 
     try {
       const params = {
-        keyword: (this.data.keyword || '').trim(),
+        keyword,
         page,
         size: PAGE_SIZE
       }
-      if (this.data.status !== '') params.status = this.data.status
+      if (status !== '') params.status = status
 
       const res = (await api.admin.orders(params)) || {}
+      if (seq !== this._listSeq) return
       const fresh = (res.list || []).map(o => this.decorate(o))
       const list = reset ? fresh : this.data.list.concat(fresh)
       this.setData({
@@ -139,10 +161,9 @@ Page({
         if (reset) this.applyLocalDist(list)
       })
     } catch (e) {
+      if (seq !== this._listSeq) return
       this.setData({ loading: false, loadingMore: false })
       util.toast(e.message)
-    } finally {
-      this._loading = false
     }
   },
 

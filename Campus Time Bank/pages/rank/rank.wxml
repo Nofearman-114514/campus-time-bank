@@ -18,17 +18,32 @@
       <text class="rk-switch__title">参与排行榜</text>
       <text class="rk-switch__desc">关闭后你不会出现在榜单上，别人看不到你的名次。榜单只显示昵称脱敏后的结果（如「王*明」）。</text>
     </view>
-    <switch checked="{{me && !me.hidden}}" disabled="{{switching}}" bindchange="onToggleJoin" />
+    <switch checked="{{joinChecked}}" disabled="{{switching}}" bindchange="onToggleJoin" />
   </view>
 
-  <view class="rk-tip">按**累计收入**排名 —— 鼓励提供服务，而不是囤积时间币。</view>
+  <view class="rk-tip">按<text class="bold">累计收入</text>排名 —— 鼓励提供服务，而不是囤积时间币。</view>
 
   <!-- 榜单 -->
   <view wx:if="{{loading}}" class="rk-empty">加载中…</view>
+  <empty
+    wx:elif="{{loadError}}"
+    icon="😵"
+    text="加载失败了"
+    desc="网络不太稳定，点一下重新加载"
+    btn="重新加载"
+    bindaction="onRetry"
+  />
   <view wx:elif="{{!list.length}}" class="rk-empty">暂时还没有人上榜</view>
 
   <view wx:else class="card rk-list">
-    <view class="rk-item {{item.isMe ? 'rk-item--me' : ''}}" wx:for="{{list}}" wx:key="rank">
+    <view
+      class="rk-item {{item.isMe ? 'rk-item--me' : ''}}"
+      wx:for="{{list}}"
+      wx:key="rank"
+      data-openid="{{item.openid}}"
+      data-me="{{item.isMe ? '1' : ''}}"
+      bindtap="goUser"
+    >
       <text class="rk-item__rank">{{item.medal || item.rank}}</text>
       <view class="rk-avatar">{{item.avatarText}}</view>
       <view class="rk-item__body">

@@ -823,7 +823,7 @@ module.exports = async function (t) {
   t.eq(r.data.list.length, 2, '返回 2 条轮播')
   t.eq(r.data.list.map(x => x._id).join(','), 'b1,b2', '按 sort 升序')
 
-  r = await A('saveBanner', { image: 'cloud://c.png', title: '新学期', link: '/pages/index/index', sort: 3 })
+  r = await A('saveBanner', { image: 'cloud://c.png', title: '新学期', link: '/pages/auth/campus/campus', sort: 3 })
   t.eq(r.code, 0, '新建轮播成功')
   t.ok(!!r.data.id, '返回新 id')
   t.eq(s.banners.length, 3, '库里新增 1 条')
@@ -836,10 +836,23 @@ module.exports = async function (t) {
   r = await A('saveBanner', { title: '标'.repeat(60) })
   t.eq(s.banners.filter(x => x._id === r.data.id)[0].title.length, 40, 'title 超长截断到 40 字')
 
-  r = await A('saveBanner', { _id: 'b1', title: '首单有礼(改)', link: '/pages/index/index', image: 'cloud://a.png', sort: 1, status: 1 })
+  r = await A('saveBanner', { _id: 'b1', title: '首单有礼(改)', link: '/pages/auth/campus/campus', image: 'cloud://a.png', sort: 1, status: 1 })
   t.eq(r.code, 0, '更新轮播成功')
   t.eq(r.data.id, 'b1', '更新返回原 id')
   t.eq(s.banners.filter(x => x._id === 'b1')[0].title, '首单有礼(改)', 'title 已更新')
+  // ★ F-18：轮播链接白名单（站内已知页面 / https 外链），拒绝 javascript:/http:/不存在页/路径穿越
+  r = await A('saveBanner', { _id: 'b1', link: '/pages/order/list/list' })
+  t.eq(r.code, 0, 'F-18：允许 tabBar 站内路径 /pages/order/list/list')
+  t.eq(s.banners.filter(x => x._id === 'b1')[0].link, '/pages/order/list/list', 'tab 页路径原样落库')
+  r = await A('saveBanner', { _id: 'b1', link: 'https://example.com/notice' })
+  t.eq(r.code, 0, 'F-18：允许 https:// 外链')
+  for (const badLink of ['javascript:alert(1)', 'http://example.com/x', '/pages/index/index', '/pages/nope/nope', '/pages/auth/campus/campus/../x', 'https://a b']) {
+    r = await A('saveBanner', { _id: 'b1', link: badLink })
+    t.eq(r.code, 400, `F-18：非法轮播链接被拒 → ${badLink}`)
+  }
+  t.eq(s.banners.filter(x => x._id === 'b1')[0].link, 'https://example.com/notice', '非法链接未覆盖原 link')
+  r = await A('saveBanner', { _id: 'b1', link: '' })
+  t.eq(r.code, 0, 'F-18：空链接（不跳转）允许')
   r = await A('saveBanner', { _id: 'b_ghost', title: '幽灵' })
   t.eq(r.code, 404, '更新不存在的轮播 → 404')
 
@@ -1063,4 +1076,211 @@ module.exports = async function (t) {
   t.eq(r.data.role, 'debugger', 'debugInfo 回传角色')
   t.ok(r.data.serverTime > 0, 'debugInfo 回传服务器时间')
   t.ok(r.data.config && r.data.config.minCreditToOrder !== undefined, 'debugInfo 回传全局配置')
+
+  /* ==================================================================
+   * 组 36 · 第三批管理端补齐：B31 排序 0 / B33 openid 搜索 / B34 分类快照同步 / B35 精确计数
+   * ================================================================== */
+  t.group('组 36 · B31 排序 0 / B33 openid 搜索 / B34 分类改名同步 / B35 分类技能数精确统计')
+
+  /* ---- B31：排序号 0 是合法值，不能被存成 99 ---- */
+  s = seedAdmin()
+  let c0 = await A('saveCategory', { name: '置顶分类', icon: '⭐', sort: 0 })
+  t.eq(c0.code, 0, 'B31 新建分类 sort=0 成功')
+  let c0row = s.categories.find(x => x._id === c0.data.id)
+  t.eq(c0row.sort, 0, '★ B31 新建分类 sort=0 原样落库（不是 99）')
+  let clist = (await A('categories', {})).data.list
+  t.eq(clist[0].name, '置顶分类', '★ B31 sort=0 的分类排在最前（按 sort 升序）')
+  t.eq(clist[0].skillCount, 0, 'B35 新分类技能数 0')
+
+  c0 = await A('saveCategory', { _id: 'c2', name: '技能教学·置顶', icon: '🎯', sort: 0 })
+  t.eq(c0.code, 0, 'B31 更新已有分类 sort=0 成功')
+  c0row = s.categories.find(x => x._id === 'c2')
+  t.eq(c0row.sort, 0, '★ B31 更新分类 sort=0 原样落库（不是 99）')
+  t.eq(c0row.status, 1, '更新时未传 status → 保留原值 1')
+  c0 = await A('saveCategory', { _id: 'c2', name: '技能教学·置顶2', icon: '🎯' })
+  t.eq(s.categories.find(x => x._id === 'c2').sort, 0, '★ B31 更新时未传 sort → 保留原 0（不会回落 99）')
+
+  s = seedAdmin()
+  let b0 = await A('saveBanner', { image: 'cloud://top.png', title: '置顶轮播', sort: 0, status: 1 })
+  t.eq(b0.code, 0, 'B31 新建轮播 sort=0 成功')
+  let b0row = s.banners.find(x => x._id === b0.data.id)
+  t.eq(b0row.sort, 0, '★ B31 新建轮播 sort=0 原样落库（不是 99）')
+  let blist = (await A('banners', {})).data.list
+  t.eq(blist[0].title, '置顶轮播', '★ B31 sort=0 的轮播排在最前')
+  b0 = await A('saveBanner', { _id: 'b2', title: '期末互助(改)', sort: 0 })
+  b0row = s.banners.find(x => x._id === 'b2')
+  t.eq(b0row.sort, 0, '★ B31 更新轮播 sort=0 原样落库')
+  t.eq(b0row.status, 0, 'B31/B46 更新轮播未传 status → 保留原停用 0')
+  await A('saveBanner', { _id: 'b2', title: '期末互助(再改)' })
+  b0row = s.banners.find(x => x._id === 'b2')
+  t.eq(b0row.sort, 0, '★ B31 更新轮播未传 sort → 保留原 0')
+  t.eq(b0row.status, 0, 'B46 再次部分更新 → 停用状态仍保留 0')
+  t.eq(b0row.image, 'cloud://b.png', '部分更新未传 image → 保留旧图')
+
+  /* ---- B46：新建分类 / 轮播时显式传 status=0（停用）必须生效 ---- */
+  s = seedAdmin()
+  let offCat = await A('saveCategory', { name: '停用分类', status: 0 })
+  t.eq(s.categories.find(x => x._id === offCat.data.id).status, 0, '★ B46 新建分类显式 status=0 → 落库为停用 0（不是默认 1）')
+  let offBan = await A('saveBanner', { image: 'cloud://off.png', title: '停用轮播', status: 0 })
+  t.eq(s.banners.find(x => x._id === offBan.data.id).status, 0, '★ B46 新建轮播显式 status=0 → 落库为停用 0（不是默认 1）')
+
+  /* ---- B33：用户搜索支持 openid（异常监控「查看该用户」跳转） ---- */
+  seedAdmin()
+  let byOid = await A('users', { keyword: 'o_sel' })
+  t.eq(byOid.data.total, 1, '★ B33 keyword=完整 openid 精确命中 1 人')
+  t.eq(byOid.data.list[0]._openid, 'o_sel', '命中的是 openid=o_sel 的用户')
+  byOid = await A('users', { keyword: 'o_adm' })
+  t.eq(byOid.data.total, 2, '★ B33 openid 前缀命中 o_adm / o_adm2（2 人）')
+  t.eq((await A('users', { keyword: 'o_.*' })).data.total, 0, 'B33 openid 搜索仍走转义正则（o_.* 不变成通配）')
+  t.eq((await A('users', { keyword: 'o_sel', authStatus: 1 })).data.total, 0, 'B33 openid 关键字可与 authStatus 组合筛选')
+  t.eq((await A('users', { keyword: '卖家' })).data.total, 1, 'B33 搜索昵称仍然可用')
+  t.eq((await A('users', { keyword: '2021001' })).data.total, 1, 'B33 搜索学号仍然可用')
+
+  /* ---- B34 / B35：105 条额外技能（共 107 条在 c2）→ 改名同步 & 精确计数 ---- */
+  s = seedAdmin()
+  for (let i = 0; i < 105; i++) {
+    s.skills.push({
+      _id: 'bulk_' + i, _openid: 'o_sel', authorId: 'o_sel',
+      authorInfo: { nickName: '卖家思远' }, type: 'offer',
+      title: '批量技能' + i, categoryId: 'c2', categoryName: '技能教学', categoryIcon: '🎸',
+      price: 1, duration: 60, images: [], status: (i % 2 === 0 ? 1 : 3), orderCount: 0,
+      createTime: D(20)
+    })
+  }
+  t.eq(s.skills.filter(x => x.categoryId === 'c2').length, 107, '夹具：c2 共 107 条技能（>100，>50）')
+
+  let catRes = await A('categories', {})
+  t.eq(catRes.code, 0, 'B35 admin.categories 调用成功')
+  t.eq(catRes.data.list.length, 3, 'B35 分类数量仍为 3')
+  const c2count = (catRes.data.list.find(x => x._id === 'c2') || {}).skillCount
+  t.eq(c2count, 107, '★ B35 c2 的技能数 = 107（精确统计，不再被 size:200→50 截断）')
+  t.eq((catRes.data.list.find(x => x._id === 'c1') || {}).skillCount, 1, 'B35 c1 技能数 = 1')
+  t.eq((catRes.data.list.find(x => x._id === 'c3') || {}).skillCount, 0, 'B35 c3 技能数 = 0')
+  t.ok(catRes.data.list.every(c => typeof c.skillCount === 'number'), 'B35 每个分类都带数值型 skillCount')
+
+  // 改名 + 换图标：107 条 c2 技能（含 >100 的 bulk）全部同步，其他分类不动
+  let ren = await A('saveCategory', { _id: 'c2', name: '技能教学·新', icon: '🎯', sort: 2 })
+  t.eq(ren.code, 0, 'B34 分类改名 + 换图标成功')
+  const c2skills = s.skills.filter(x => x.categoryId === 'c2')
+  t.eq(c2skills.filter(x => x.categoryName === '技能教学·新').length, 107, '★ B34 c2 全部 107 条技能 categoryName 已同步（>100 条不漏）')
+  t.eq(c2skills.filter(x => x.categoryIcon === '🎯').length, 107, '★ B34 c2 全部 107 条技能 categoryIcon 已同步')
+  t.eq(s.skills.find(x => x._id === 'sk1').price, 3, 'B34 同步只改分类快照，不覆盖价格（sk1 仍为 3）')
+  t.eq(s.skills.find(x => x._id === 'sk1').duration, 60, 'B34 不覆盖时长（sk1 仍为 60）')
+  t.eq(s.skills.find(x => x._id === 'sk3').price, 2, 'B34 不覆盖价格（sk3 仍为 2）')
+  t.eq(s.skills.find(x => x._id === 'sk3').auditRemark, '含违规联系方式', 'B34 不覆盖审核备注/下架状态')
+  t.eq(s.skills.find(x => x._id === 'sk3').status, 3, 'B34 不改变技能审核状态')
+  t.eq(s.skills.find(x => x._id === 'bulk_0').price, 1, 'B34 不覆盖批量技能价格')
+  t.eq(s.skills.find(x => x._id === 'sk2').categoryName, '学业辅导', 'B34 其他分类（c1）技能快照不受影响')
+  t.eq(s.skills.find(x => x._id === 'sk2').categoryIcon, undefined, 'B34 未被改名的分类技能保持原样')
+  t.eq(s.skills.find(x => x._id === 'bulk_0').title, '批量技能0', 'B34 技能标题等其他字段未被覆盖')
+  catRes = await A('categories', {})
+  t.eq((catRes.data.list.find(x => x._id === 'c2') || {}).skillCount, 107, 'B34/B35 改名后 c2 计数仍为 107')
+  t.eq((catRes.data.list.find(x => x._id === 'c2') || {}).name, '技能教学·新', 'B34 分类自身名称已更新')
+
+  /* ==================================================================
+   * 组 37 · B48 申诉并发幂等 + B42 appeal 通知类型贯通
+   * ================================================================== */
+  t.group('组 37 · B48 handleAppeal 并发只撤销一次 + B42 申诉通知 type=appeal 可筛到')
+
+  t.seed()
+  t.user('o_buy').creditScore = 90
+  t.store().appeals = [{
+    _id: 'ap_race', _openid: 'o_buy', type: 'credit', targetId: 'cl_deduct', targetTitle: '举报核实成立 -10',
+    reason: '并发测试：扣分有误', images: [], restore: { scoreChange: 10, prevStatus: 0 },
+    status: 0, handleRemark: '', handlerId: '', handleTime: null, createTime: new Date()
+  }]
+  const race = await Promise.all(Array.from({ length: 8 }, (_, i) =>
+    A('handleAppeal', { id: 'ap_race', result: 1, remark: '并发核实' })
+  ))
+  const winners = race.filter(x => x.code === 0 && x.data && x.data.undo && x.data.undo.handled)
+  const conflicts = race.filter(x => x.code === 409)
+  const idles = race.filter(x => x.code === 0 && x.data && x.data.undo && !x.data.undo.handled)
+  t.eq(winners.length, 1, '★ B48 8 个并发 handleAppeal 只有 1 个真正执行撤销')
+  t.eq(conflicts.length + idles.length, 7, '★ 其余 7 个：要么 409「该申诉已被处理」，要么看到已结案而幂等返回')
+  t.eq(race.filter(x => x.code !== 0 && x.code !== 409).length, 0, '并发结果没有 500/其他异常码')
+  t.ok(conflicts.every(x => x.msg === '该申诉已被处理'), '409 的文案为「该申诉已被处理」')
+  t.eq(t.user('o_buy').creditScore, 100, '★★ 信用分只加回一次：90 → 100（不是 110/180）')
+  t.eq(t.credits('o_buy').filter(x => x.reason === 'appeal_ok').length, 1, '★★ 只写 1 条 appeal_ok 反向流水')
+  t.eq(t.notices('o_buy').filter(x => x.type === 'appeal').length, 1, '★★ 只发 1 条申诉结果通知')
+  const apRace = t.store().appeals.find(x => x._id === 'ap_race')
+  t.eq(apRace.status, 1, '申诉单最终 status=1（成立）')
+  t.eq(apRace.undo, 'credit', '申诉单 undo=credit')
+  t.eq(apRace.handleRemark, '并发核实', 'handleRemark 记录首次处理备注')
+  t.eq(apRace.handlerId, 'o_adm', 'handlerId=处理管理员')
+  t.ok(apRace.handleTime instanceof Date, 'handleTime 为 Date')
+
+  // B42：申诉结果通知 type=appeal，message.notices 可按 appeal 筛到，且计入未读
+  let na = await t.call('message', 'o_buy', 'notices', { type: 'appeal' })
+  t.eq(na.code, 0, 'B42 message.notices({type:"appeal"}) 调用成功')
+  t.eq(na.data.total, 1, '★ B42 按 appeal 类型能筛到申诉结果通知')
+  t.eq(na.data.list[0].type, 'appeal', '通知 type=appeal')
+  t.eq(na.data.list[0].title, '申诉已成立', '成立通知标题为「申诉已成立」')
+  t.ok(na.data.list[0].content.indexOf('并发核实') > -1, '成立通知正文带处理备注')
+  const nut = await t.call('message', 'o_buy', 'unreadTotal', {})
+  t.eq(nut.data.notice, 1, 'B42 未读数统计包含 appeal 通知')
+  t.eq((await t.call('message', 'o_buy', 'notices', { type: 'system' })).data.total, 0, 'B42 appeal 通知不会被归到 system')
+  // 重复处理：已结案 → 幂等返回 ok，不重复撤销/通知
+  let rep = await A('handleAppeal', { id: 'ap_race', result: 1, remark: '再点一次' })
+  t.eq(rep.code, 0, '已结案申诉重复处理仍返回成功（幂等）')
+  t.eq(rep.data.undo.handled, false, '幂等重复调用不再执行撤销')
+  t.eq(t.user('o_buy').creditScore, 100, '幂等：信用分不变')
+  t.eq(t.credits('o_buy').filter(x => x.reason === 'appeal_ok').length, 1, '幂等：不重复写流水')
+  t.eq(t.notices('o_buy').filter(x => x.type === 'appeal').length, 1, '幂等：不重复发通知')
+  t.eq(apRace.handleRemark, '并发核实', '幂等：不覆盖首次处理备注')
+
+  // 非法 result：400 且不改动申诉单
+  t.seed()
+  t.store().appeals = [{
+    _id: 'ap_bad', _openid: 'o_buy', type: 'credit', targetId: 'cl_x', targetTitle: '扣分',
+    reason: 'x', images: [], restore: { scoreChange: 10, prevStatus: 0 },
+    status: 0, handleRemark: '', handlerId: '', handleTime: null, createTime: new Date()
+  }]
+  const badAp = await A('handleAppeal', { id: 'ap_bad', result: 3 })
+  t.eq(badAp.code, 400, 'B48 result 非法 → 400')
+  t.eq(t.store().appeals.find(x => x._id === 'ap_bad').status, 0, '非法调用不改动申诉单状态')
+  t.eq(t.user('o_buy').creditScore, 100, '非法调用不撤销信用分')
+
+  // 驳回：同样走并发抢占；只发 appeal 通知（驳回），不动分
+  t.seed()
+  t.store().appeals = [{
+    _id: 'ap_rej', _openid: 'o_buy', type: 'credit', targetId: 'cl_y', targetTitle: '扣分',
+    reason: 'y', images: [], restore: { scoreChange: 10, prevStatus: 0 },
+    status: 0, handleRemark: '', handlerId: '', handleTime: null, createTime: new Date()
+  }]
+  const rej = await Promise.all(Array.from({ length: 6 }, () =>
+    A('handleAppeal', { id: 'ap_rej', result: 2, remark: '证据不足' })
+  ))
+  t.eq(rej.filter(x => x.code === 0 && x.data && x.data.undo && x.data.undo.handled === false).length +
+    rej.filter(x => x.code === 409).length, 6, '驳回并发：全部为幂等成功或 409')
+  t.eq(rej.filter(x => x.code !== 0 && x.code !== 409).length, 0, '驳回并发无异常码')
+  t.eq(t.user('o_buy').creditScore, 100, '驳回不改信用分')
+  t.eq(t.store().appeals.find(x => x._id === 'ap_rej').status, 2, '驳回后申诉单 status=2')
+  t.eq(t.notices('o_buy').filter(x => x.type === 'appeal' && x.title === '申诉未成立').length, 1, '驳回通知 type=appeal 且只发 1 条')
+  t.eq((await t.call('message', 'o_buy', 'notices', { type: 'appeal' })).data.total, 1, 'B42 驳回通知也能按 appeal 筛到')
+
+  /* ==================================================================
+   * 组 38 · 刁钻边界：B56 adjustCoins 必须整数 / B52 零宽分类名清洗
+   * ================================================================== */
+  t.group('组 38 · 刁钻边界：B56 adjustCoins 整数 / B52 零宽分类名')
+
+  t.seed()
+  const coinsBefore = t.user('o_sel').coins
+  r = await A('adjustCoins', { userId: 'o_sel', amount: 0.5, remark: '小数调币' })
+  t.eq(r.code, 400, '★ adjustCoins amount=0.5 → 400（B56：时间币必须整数）')
+  t.ok(/整数/.test(r.msg), '文案提示必须整数', r.msg)
+  t.eq(t.user('o_sel').coins, coinsBefore, '小数调币被拒后余额不变')
+  r = await A('adjustCoins', { userId: 'o_sel', amount: 2, remark: '整数调币' })
+  t.eq(r.code, 0, '整数调币正常成功')
+  t.eq(t.user('o_sel').coins, coinsBefore + 2, '整数调币后余额 +2')
+  r = await A('adjustCoins', { userId: 'o_sel', amount: '1e2', remark: '科学计数' })
+  t.eq(r.code, 0, 'amount=\'1e2\'（100，整数）仍接受')
+
+  t.seed()
+  r = await A('saveCategory', { name: '\u200B' })
+  t.eq(r.code, 400, '★ 分类名只填零宽字符 U+200B → 400（B52）')
+  t.ok(/请填写分类名称/.test(r.msg), '零宽分类名文案正确', r.msg)
+  r = await A('saveCategory', { name: '\u200B新分类\u200B', icon: '✨' })
+  t.eq(r.code, 0, '分类名带可见文字可创建')
+  const newCat = t.store().categories.find(c => c._id === r.data.id)
+  t.eq(newCat.name, '新分类', '★ 分类名首尾零宽字符被清洗后落库')
 }

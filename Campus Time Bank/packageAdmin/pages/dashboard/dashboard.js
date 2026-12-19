@@ -104,9 +104,13 @@ Page({
    * 数据
    * ================================================================ */
   async loadStats(withSkeleton) {
+    // ★ B36：请求序号——快速切范围/下拉刷新时，旧响应晚到不能覆盖新数据，也不能把新请求的 loading 关掉
+    const seq = (this._statsSeq = (this._statsSeq || 0) + 1)
+    const range = this.data.range
     if (withSkeleton !== false) this.setData({ loading: true })
     try {
-      const res = (await api.admin.stats({ range: this.data.range })) || {}
+      const res = (await api.admin.stats({ range })) || {}
+      if (seq !== this._statsSeq) return
       const overview = Object.assign({}, EMPTY_OVERVIEW, res.overview || {})
       const trend = res.trend || []
       const categoryDist = res.categoryDist || []
@@ -127,6 +131,7 @@ Page({
 
       this.setData({
         loading: false,
+        trendLoading: false,
         loaded: true,
         overview,
         finishRateText: `${Number(overview.finishRate || 0).toFixed(1)}%`,
@@ -149,8 +154,9 @@ Page({
         this.renderCharts()
       })
     } catch (e) {
-      this.setData({ loading: false, loaded: true })
-      util.toast(e.message)
+      if (seq !== this._statsSeq) return
+      this.setData({ loading: false, loaded: true, trendLoading: false })
+      util.toast((e && (e.message || e.errMsg)) || '加载失败')
     }
   },
 
@@ -167,18 +173,30 @@ Page({
   async onRange(e) {
     const range = Number(e.currentTarget.dataset.v)
     if (!range || range === this.data.range) return
+    // ★ B36：与 loadStats 共用序号；只让最后一次切换的响应生效（旧响应直接丢弃）
+    const seq = (this._statsSeq = (this._statsSeq || 0) + 1)
     this.setData({ range, trendLoading: true })
     try {
       const res = (await api.admin.stats({ range })) || {}
+      if (seq !== this._statsSeq) return
       const trend = res.trend || []
+      if (!this._stats) this._stats = {}
       this._stats.trend = trend
+      // 极端情况：首屏完整数据还没回来就切了范围 —— 旧的首屏请求已被丢弃，
+      // 这里补拉一次全量（按新 range），避免 loading/loaded 卡在旧请求上
+      if (!this.data.loaded) {
+        this.setData({ trendLoading: false }, () => this.loadStats(false))
+        return
+      }
       this.setData({
         trendLoading: false,
         show: Object.assign({}, this.data.show, { trend: trend.length > 0 })
       }, () => this.renderCharts())
     } catch (err) {
+      if (seq !== this._statsSeq) return
+      if (!this.data.loaded) { this.loadStats(false); return }
       this.setData({ trendLoading: false })
-      util.toast(err.message)
+      util.toast((err && (err.message || err.errMsg)) || '加载失败')
     }
   },
 

@@ -55,12 +55,23 @@
   <!-- ---------------- 2. 列表 ---------------- -->
   <view class="page-body">
 
-    <!-- 2.1 骨架屏 -->
-    <block wx:if="{{!firstLoaded}}">
+    <!-- 2.1 骨架屏（首次加载，或失败后重试/切筛选且当前列表为空） -->
+    <block wx:if="{{!firstLoaded || (loading && !list.length)}}">
       <loading-skeleton type="skill" count="{{3}}" />
     </block>
 
-    <!-- 2.2 有数据 -->
+    <!-- 2.2 加载失败：错误态 + 重试（B23/B45；优先于空态，不伪装成「还没有发布/接到单」） -->
+    <block wx:elif="{{loadError}}">
+      <empty
+        icon="😵"
+        text="列表加载失败"
+        desc="网络不太稳定，点一下重新加载"
+        btn="重新加载"
+        bindaction="onRetry"
+      />
+    </block>
+
+    <!-- 2.3 有数据 -->
     <block wx:elif="{{list.length}}">
 
       <!-- 我的发布 -->
@@ -105,13 +116,13 @@
         </view>
       </block>
 
-      <!-- 2.3 加载更多 -->
+      <!-- 2.4 加载更多 -->
       <view class="loading-more {{hasMore ? '' : 'loading-more--nomore'}}">
         {{loadingMore ? '加载中…' : (hasMore ? '上拉加载更多' : '没有更多了')}}
       </view>
     </block>
 
-    <!-- 2.4 空态 -->
+    <!-- 2.5 空态 -->
     <block wx:else>
       <empty
         icon="{{emptyIcon}}"

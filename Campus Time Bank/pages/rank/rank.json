@@ -1,4 +1,8 @@
 {
   "navigationBarTitleText": "贡献榜",
-  "usingComponents": {}
+  "usingComponents": {
+    "empty": "/components/empty/index"
+  },
+  "enablePullDownRefresh": true,
+  "backgroundTextStyle": "dark"
 }

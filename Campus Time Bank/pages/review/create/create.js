@@ -23,6 +23,12 @@ const SCORE_TEXT = {
 
 const CONTENT_MAX = 200
 
+/** ★ F-05：把标签字符串数组转成带 on 状态的模板对象数组（WXML 不支持 indexOf 调用） */
+function tagItems(list, selected) {
+  const picked = selected || []
+  return (list || []).map(t => ({ text: t, on: picked.indexOf(t) > -1 }))
+}
+
 Page({
   data: {
     orderId: '',
@@ -40,7 +46,8 @@ Page({
     scoreText: SCORE_TEXT[5],
 
     /* 标签 */
-    tags: constants.REVIEW_TAGS_GOOD,
+    // ★ F-05：WXML 不支持 selectedTags.indexOf(item) 这类函数调用 → 标签改为对象数组，选中态由 on 布尔驱动
+    tags: tagItems(constants.REVIEW_TAGS_GOOD, []),
     selectedTags: [],
 
     /* 内容与匿名 */
@@ -118,7 +125,7 @@ Page({
     this.setData({
       score: s,
       scoreText: SCORE_TEXT[s],
-      tags,
+      tags: tagItems(tags, []),
       selectedTags: []
     })
   },
@@ -132,6 +139,7 @@ Page({
     const selected = this.data.selectedTags.slice()
     const idx = selected.indexOf(tag)
     const content = this.data.content || ''
+    const pool = (this.data.tags || []).map(t => t.text || t)
 
     if (idx > -1) {
       // 取消：同时从内容里移除该标签
@@ -141,13 +149,13 @@ Page({
         .map(x => x.trim())
         .filter(x => x && x !== tag)
         .join('，')
-      this.setData({ selectedTags: selected, content: next })
+      this.setData({ selectedTags: selected, tags: tagItems(pool, selected), content: next })
       return
     }
 
     selected.push(tag)
     const merged = content ? `${content}，${tag}` : tag
-    this.setData({ selectedTags: selected, content: merged.slice(0, CONTENT_MAX) })
+    this.setData({ selectedTags: selected, tags: tagItems(pool, selected), content: merged.slice(0, CONTENT_MAX) })
   },
 
   /* ================================================================
@@ -164,36 +172,45 @@ Page({
    * 提交
    * ================================================================ */
   async onSubmit() {
-    if (this.data.submitting) return
+    // ★ B43：防重入口提前到 confirm 之前，并保持锁定到跳转完成
+    if (this.data.submitting || this._submitting) return
     if (!this.data.score) return util.toast('请先给出评分')
-
-    const ok = await util.confirm(
-      this.data.anonymous
-        ? '确认提交这条匿名评价吗？提交后对方看不到你的昵称和头像，且不可修改。'
-        : '确认提交这条评价吗？提交后不可修改，并会影响对方的信用分。',
-      '提交评价'
-    )
-    if (!ok) return
-
-    this.setData({ submitting: true })
-    util.loading('提交中')
+    this._submitting = true
+    let navigated = false
     try {
-      await api.user.reviewCreate({
-        orderId: this.data.orderId,
-        score: this.data.score,
-        tags: this.data.selectedTags,
-        content: util.trimAll(this.data.content),
-        anonymous: this.data.anonymous
-      })
-      util.hideLoading()
-      util.toastOk('评价成功')
-      getApp().emit('reviewChange')
-      setTimeout(() => wx.navigateBack(), 700)
-    } catch (e) {
-      util.hideLoading()
-      util.toast(e.message)
+      const ok = await util.confirm(
+        this.data.anonymous
+          ? '确认提交这条匿名评价吗？提交后对方看不到你的昵称和头像，且不可修改。'
+          : '确认提交这条评价吗？提交后不可修改，并会影响对方的信用分。',
+        '提交评价'
+      )
+      if (!ok) return
+
+      this.setData({ submitting: true })
+      util.loading('提交中')
+      try {
+        await api.user.reviewCreate({
+          orderId: this.data.orderId,
+          score: this.data.score,
+          tags: this.data.selectedTags,
+          content: util.trimAll(this.data.content),
+          anonymous: this.data.anonymous
+        })
+        util.hideLoading()
+        util.toastOk('评价成功')
+        getApp().emit('reviewChange')
+        // 成功：保持锁定直到返回上一页
+        navigated = true
+        setTimeout(() => wx.navigateBack(), 700)
+      } catch (e) {
+        util.hideLoading()
+        util.toast(e.message)
+      }
     } finally {
-      this.setData({ submitting: false })
+      if (!navigated) {
+        this._submitting = false
+        this.setData({ submitting: false })
+      }
     }
   }
 })

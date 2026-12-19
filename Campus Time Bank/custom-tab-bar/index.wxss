@@ -1,4 +1,13 @@
 .tabbar {
+/* ★ 自定义 tabBar 是组件，**不在 page 节点树里** —— page{} 上定义的 CSS 变量继承不过来。
+   结果就是 var(--g-primary) 变成无效值 → 中间那个发布按钮背景**透明**，
+   选中态/角标/文字颜色的变量也一起失效。
+   这里补一份同名变量（值取自 styles/theme.wxss）。 */
+  --c-primary: #0EA47A;
+  --c-primary-l: #E8F7F1;
+  --c-t3: #9CA3AF;
+  --c-danger: #F5483B;
+  --g-primary: linear-gradient(135deg, #12B98A 0%, #0EA47A 55%, #0B8A66 100%);
   position: fixed;
   left: 0;
   right: 0;
@@ -105,7 +114,7 @@
   height: 104rpx;
   border-radius: 50%;
   background: var(--g-primary);
-  box-shadow: 0 8rpx 24rpx rgba(14, 164, 122, 0.36);
+  box-shadow: 0 8rpx 24rpx rgba(14, 164, 122, 0.36), 0 0 0 8rpx rgba(14, 164, 122, 0.10);
   display: flex;
   align-items: center;
   justify-content: center;

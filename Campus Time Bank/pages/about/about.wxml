@@ -95,7 +95,8 @@
       <view class="cell" bindtap="onCopyAddress">
         <text class="cell__icon">🏫</text>
         <text class="cell__label">校园服务站</text>
-        <text class="cell__value">学生活动中心 2 楼 203 室</text>
+        <!-- 完整地址较长：允许换行，避免 cell__value 单行省略把「203 室」藏掉（B41） -->
+        <text class="cell__value" style="white-space:normal;overflow:visible;text-overflow:clip;line-height:1.45;text-align:right;">{{addressText}}</text>
         <text class="cell__arrow">›</text>
       </view>
     </view>

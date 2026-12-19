@@ -2,7 +2,7 @@
  * 用户管理
  * ==================================================================
  * 接口：api.admin.users / setUserStatus / setUserRole / adjustCoins
- * 能力：昵称/学号搜索（防抖 400ms）＋ 认证状态、账号状态双筛选
+ * 能力：昵称/学号/openid 搜索（防抖 400ms）＋ 认证状态、账号状态双筛选
  *       ＋ 封禁/解封、设/取消管理员、调整时间币（写流水）、查看主页
  * 所有危险操作均二次确认，并把后果写进确认文案。
  * ==================================================================
@@ -55,7 +55,13 @@ Page({
     detail: null
   },
 
-  onLoad() {
+  onLoad(options) {
+    // ★ B33：异常监控「查看该用户」跳转带 ?keyword=<openid>，这里要读入并作为初始搜索词
+    const raw = (options && options.keyword) || ''
+    let keyword = raw
+    try { keyword = decodeURIComponent(raw) } catch (e) { keyword = raw }
+    keyword = String(keyword || '').trim()
+    if (keyword) this.setData({ keyword })
     this._boot()
   },
 
@@ -89,22 +95,27 @@ Page({
    * 数据
    * ================================================================ */
   async loadList(reset) {
-    if (this._loading) return
-    this._loading = true
+    // ★ B15：loadMore 才防重；切 Tab / 搜索 / 清关键词一律发新请求，用序号丢弃旧响应
+    if (!reset && (this.data.loading || this.data.loadingMore)) return
+    const seq = (this._listSeq = (this._listSeq || 0) + 1)
     const page = reset ? 1 : this.data.page + 1
-    this.setData(reset ? { loading: true } : { loadingMore: true })
+    const keyword = (this.data.keyword || '').trim()
+    const authStatus = this.data.authStatus
+    const status = this.data.status
+    this.setData(reset ? { loading: true, loadingMore: false } : { loadingMore: true })
 
     try {
       // 筛选条件为「全部」时不带该字段（避免云端按 '' 过滤成空列表）
       const params = {
-        keyword: (this.data.keyword || '').trim(),
+        keyword,
         page,
         size: PAGE_SIZE
       }
-      if (this.data.authStatus !== '') params.authStatus = Number(this.data.authStatus)
-      if (this.data.status !== '') params.status = Number(this.data.status)
+      if (authStatus !== '') params.authStatus = Number(authStatus)
+      if (status !== '') params.status = Number(status)
 
       const res = (await api.admin.users(params)) || {}
+      if (seq !== this._listSeq) return
       const fresh = (res.list || []).map(u => this.decorate(u))
       const list = reset ? fresh : this.data.list.concat(fresh)
       this.setData({
@@ -116,10 +127,9 @@ Page({
         loadingMore: false
       })
     } catch (e) {
+      if (seq !== this._listSeq) return
       this.setData({ loading: false, loadingMore: false })
       util.toast(e.message)
-    } finally {
-      this._loading = false
     }
   },
 

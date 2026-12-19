@@ -22,7 +22,7 @@ const {
   parsePage, paginateQuery,
   requireAdmin, requireDebugger, getUser,
   ROLE, isAdminUser, isDebuggerUser,
-  getConfig, changeCredit, addWalletLog, addNotice
+  getConfig, changeCredit, addWalletLog, addNotice, cleanText
 } = require('./shared')
 
 /* ============================ 通用工具 ============================ */
@@ -37,6 +37,18 @@ function escapeReg(s) {
   return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 const likeReg = kw => db.RegExp({ regexp: escapeReg(kw), options: 'i' })
+
+/**
+ * 排序号归一（B31）：
+ *   `0` 是合法排序号（排最前），不能用 `Number(v) || 99` —— 会把 0 当成假值变成 99。
+ *   只有未传 / 空串 / 非数字才回落到默认值。
+ */
+function sortOf(v, dft) {
+  const fallback = dft === undefined ? 99 : dft
+  if (v === undefined || v === null || v === '') return fallback
+  const n = Number(v)
+  return Number.isFinite(n) ? n : fallback
+}
 
 /**
  * 分页拉全量（云函数内单次 get 最多 100 条）
@@ -302,7 +314,14 @@ async function stats(event) {
 async function users(event) {
   const kw = event.keyword ? String(event.keyword).trim() : ''
   const conds = []
-  if (kw) conds.push(_.or([{ nickName: likeReg(kw) }, { studentNo: likeReg(kw) }]))
+  // ★ B33：搜索同时命中昵称 / 学号 / openid（异常监控「查看该用户」传的是 openid）
+  if (kw) {
+    conds.push(_.or([
+      { nickName: likeReg(kw) },
+      { studentNo: likeReg(kw) },
+      { _openid: likeReg(kw) }
+    ]))
+  }
   if (event.authStatus !== undefined && event.authStatus !== null && event.authStatus !== '') {
     conds.push({ authStatus: Number(event.authStatus) })
   }
@@ -420,7 +439,8 @@ async function setUserRole(event) {
 async function adjustCoins(event) {
   const admin = await requireAdmin()
   const amount = Number(event.amount)
-  assert(Number.isFinite(amount) && amount !== 0, '调整数量必须是非 0 数字', 400)
+  // ★ B56：时间币是整数枚 —— 与前端 /^-?\d+$/ 校验对齐，拒绝 0.5 这类小数
+  assert(Number.isFinite(amount) && amount !== 0 && Number.isInteger(amount), '调整数量必须是非 0 整数', 400)
 
   const u = await findUser(event.userId)
   if (!u) throw bizError(404, '用户不存在')
@@ -453,17 +473,31 @@ async function adjustCoins(event) {
 /* ============================ 分类 ============================ */
 async function categories() {
   const res = await db.collection(C.CATEGORIES).orderBy('sort', 'asc').limit(GET_PAGE).get()
-  return { list: res.data || [] }
+  const list = res.data || []
+  /*
+   * ★ B35：分类技能数由服务端逐分类 `count()` 精确统计。
+   *   以前前端拉 `admin.skills({ page:1, size:200 })`，被 parsePage 截到 50 条，
+   *   技能总数超过 50 后每个分类的数量都会偏小。count() 不受单页上限影响。
+   */
+  const withCount = await Promise.all(list.map(async c => {
+    let skillCount = 0
+    try {
+      const cr = await db.collection(C.SKILLS).where({ categoryId: c._id }).count()
+      skillCount = (cr && cr.total) || 0
+    } catch (e) {
+      skillCount = 0
+    }
+    return Object.assign({}, c, { skillCount })
+  }))
+  return { list: withCount }
 }
 
 async function saveCategory(event) {
   await requireAdmin()
-  const name = event.name ? String(event.name).trim() : ''
+  // ★ B52：清洗零宽字符后再判空
+  const name = event.name ? cleanText(event.name).trim() : ''
   assert(name, '请填写分类名称', 400)
   assert(name.length <= 10, '分类名称不超过 10 字', 400)
-
-  const icon = event.icon || '✨'
-  const sort = Number(event.sort) || 99
 
   if (event._id) {
     let old = null
@@ -473,6 +507,10 @@ async function saveCategory(event) {
     } catch (e) { old = null }
     if (!old) throw bizError(404, '分类不存在')
 
+    // 未传的字段沿用旧值：只改一处不能把停用状态、旧图标或排序弄丢
+    const icon = event.icon === undefined ? (old.icon || '✨') : (event.icon || '✨')
+    // ★ B31：0 是合法排序号；未传才沿用旧 sort
+    const sort = event.sort === undefined ? (old.sort == null ? 99 : old.sort) : sortOf(event.sort, 99)
     await db.collection(C.CATEGORIES).doc(old._id).update({
       data: {
         name,
@@ -482,9 +520,27 @@ async function saveCategory(event) {
         updateTime: now()
       }
     })
+
+    /*
+     * ★ B34：分类改名 / 换图标后，把该分类下**所有**技能里的冗余快照
+     *   `categoryName / categoryIcon` 一起同步（分页拉全，>100 条也不漏）。
+     *   只改这两个展示字段，不碰价格 / 分类 id / 审核状态等其他字段。
+     */
+    try {
+      const allSkills = await fetchAll(C.SKILLS, { categoryId: old._id }, { _id: true })
+      for (const sk of allSkills) {
+        await db.collection(C.SKILLS).doc(sk._id).update({
+          data: { categoryName: name, categoryIcon: icon }
+        })
+      }
+    } catch (e) {
+      console.warn('[admin.saveCategory] 同步技能分类快照失败：', e && e.message)
+    }
     return { id: old._id }
   }
 
+  const icon = event.icon === undefined ? '✨' : (event.icon || '✨')
+  const sort = sortOf(event.sort, 99)
   const addRes = await db.collection(C.CATEGORIES).add({
     data: {
       name,
@@ -824,20 +880,43 @@ async function handleAppeal(event) {
   assert(result === 1 || result === 2, '处理结果只能是 1（成立）或 2（驳回）', 400)
   const remark = event.remark ? String(event.remark).slice(0, 200) : ''
 
-  // ★ 先撤销、再更改申诉单状态：与举报处理同一原则 ——
-  //   「让处置真正被纠正」比记账紧急
-  let undo = { handled: false, kind: a.type, note: '' }
-  if (result === 1) undo = await undoByAppeal(a)
+  /*
+   * ★ B48：用「条件更新」原子抢占申诉单，保证并发/连点只执行一次撤销。
+   *   两个管理员同时点「成立」时都可能在上面读到 status=0；这里把
+   *   `status: 0` 作为条件写入最终结果，只有 updated===1 的那一个请求
+   *   才能继续撤销处置 / 写反向流水 / 发通知；另一个拿到 409。
+   *   注意：不能先撤销再改状态 —— 那样两个请求都会先加一次信用分。
+   */
+  const claim = await db.collection(C.APPEALS)
+    .where({ _id: a._id, status: 0 })
+    .update({
+      data: {
+        status: result,
+        handleRemark: remark,
+        handlerId: admin._openid,
+        handleTime: now(),
+        undo: ''
+      }
+    })
+  if (!claim || !claim.stats || claim.stats.updated !== 1) {
+    throw bizError(409, '该申诉已被处理')
+  }
 
-  await db.collection(C.APPEALS).doc(a._id).update({
-    data: {
-      status: result,
-      handleRemark: remark,
-      handlerId: admin._openid,
-      handleTime: now(),
-      undo: undo.handled ? undo.kind : ''
+  // 只有抢到申诉单的请求才执行撤销；失败时尽量回退为待处理，允许管理员重试
+  let undo = { handled: false, kind: a.type, note: '' }
+  try {
+    if (result === 1) undo = await undoByAppeal(a)
+    if (undo.handled) {
+      await db.collection(C.APPEALS).doc(a._id).update({ data: { undo: undo.kind } })
     }
-  })
+  } catch (e) {
+    try {
+      await db.collection(C.APPEALS).doc(a._id).update({
+        data: { status: 0, handleRemark: '', handlerId: '', handleTime: null, undo: '' }
+      })
+    } catch (e2) { /* 回退失败不掩盖原始错误 */ }
+    throw e
+  }
 
   await addNotice({
     openid: a._openid,
@@ -989,14 +1068,6 @@ async function banners() {
 
 async function saveBanner(event) {
   await requireAdmin()
-  const data = {
-    image: event.image || '',
-    title: event.title ? String(event.title).slice(0, 40) : '',
-    link: event.link || '',
-    sort: Number(event.sort) || 99,
-    status: event.status === undefined ? 1 : Number(event.status),
-    updateTime: now()
-  }
 
   if (event._id) {
     let old = null
@@ -1012,8 +1083,9 @@ async function saveBanner(event) {
     const patch = {
       image: event.image === undefined ? (old.image || '') : (event.image || ''),
       title: event.title === undefined ? (old.title || '') : String(event.title).slice(0, 40),
-      link: event.link === undefined ? (old.link || '') : (event.link || ''),
-      sort: event.sort === undefined ? (old.sort == null ? 99 : old.sort) : (Number(event.sort) || 99),
+      link: event.link === undefined ? (old.link || '') : bannerLinkOf(event.link),
+      // ★ B31：0 是合法排序（排最前），只有未传才沿用旧值；显式传 0 必须保留 0
+      sort: event.sort === undefined ? (old.sort == null ? 99 : old.sort) : sortOf(event.sort, 99),
       status: event.status === undefined ? (old.status == null ? 1 : old.status) : Number(event.status),
       updateTime: now()
     }
@@ -1021,6 +1093,15 @@ async function saveBanner(event) {
     return { id: old._id }
   }
 
+  // 新建：status 显式传 0（停用）要生效；sort=0 也要保留
+  const data = {
+    image: event.image || '',
+    title: event.title ? String(event.title).slice(0, 40) : '',
+    link: bannerLinkOf(event.link),
+    sort: sortOf(event.sort, 99),
+    status: event.status === undefined ? 1 : Number(event.status),
+    updateTime: now()
+  }
   const addRes = await db.collection(C.BANNERS).add({ data: Object.assign({ createTime: now() }, data) })
   return { id: addRes._id }
 }
@@ -1031,6 +1112,40 @@ async function deleteBanner(event) {
   // 幂等：重复删除同样返回 ok（与 mock 行为一致，不因已删除而报错）
   await db.collection(C.BANNERS).doc(event._id).remove()
   return { ok: true }
+}
+
+/**
+ * 轮播链接白名单（★ F-18）：
+ * - 只允许「站内已知页面路径（可带 ? 参数）」或 https:// 外链；空字符串表示不跳转；
+ * - 拒绝 javascript:、http:、不存在/拼错的页面、`..` 路径穿越等；
+ * - 前端 square.onBanner 对 tab 页用 switchTab，其余站内页 navigateTo，外链给「复制链接」提示。
+ */
+const BANNER_ALLOWED_PATHS = [
+  '/pages/square/square',
+  '/pages/order/list/list',
+  '/pages/wallet/wallet',
+  '/pages/mine/mine',
+  '/pages/auth/campus/campus',
+  '/pages/publish/publish',
+  '/pages/rank/rank',
+  '/pages/badge/badge',
+  '/pages/about/about',
+  '/pages/skill/detail/detail'
+]
+function bannerLinkOf(v) {
+  const link = cleanText(v == null ? '' : v).trim()
+  if (!link) return ''
+  const BAD = '轮播链接不合法：仅支持站内页面路径（如 /pages/auth/campus/campus）或 https:// 外链'
+  assert(link.length <= 300, '轮播链接过长（最多 300 字符）', 400)
+  if (/^https:\/\//i.test(link)) {
+    assert(!/[\s<>"'\\]/.test(link), BAD, 400)
+    return link
+  }
+  assert(link.indexOf('/pages/') === 0, BAD, 400)
+  assert(!/[\s<>"'\\]/.test(link) && link.indexOf('..') < 0 && link.indexOf('//') < 0, BAD, 400)
+  const pathPart = link.split('?')[0]
+  assert(BANNER_ALLOWED_PATHS.indexOf(pathPart) > -1, BAD, 400)
+  return link
 }
 
 /* ============================ 全局配置 ============================ */

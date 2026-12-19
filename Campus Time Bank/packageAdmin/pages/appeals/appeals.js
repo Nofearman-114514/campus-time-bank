@@ -86,7 +86,8 @@ Page({
       statusText: STATUS_TEXT[s] || '未知',
       statusTone: STATUS_TONE[s] || 'outline',
       typeText: TYPE_TEXT[it.type] || '处置',
-      timeText: util.formatTime(it.createTime, 'MM-DD HH:mm'),
+      // ★ M-01：原误把格式串当 withSecond 参数（结果多显示秒/年份）；这里本就要 MM-DD HH:mm
+      timeText: util.formatShort(it.createTime),
       restoreText: it.type === 'credit'
         ? '成立将加回 ' + ((it.restore && it.restore.scoreChange) || 0) + ' 分信用分'
         : '成立将恢复技能上架'
@@ -131,6 +132,9 @@ Page({
   },
 
   async _handle(id, result, remark) {
+    // ★ F-15：处理锁，连点只提交一次（后端 B48 已幂等，这里再挡一层避免并发请求/409 干扰）
+    if (this._handling) return
+    this._handling = true
     try {
       const res = (await api.admin.handleAppeal({ id: id, result: result, remark: remark })) || {}
       const undo = res.undo || {}
@@ -140,6 +144,8 @@ Page({
       this.load()
     } catch (e) {
       util.toast((e && e.message) || '处理失败')
+    } finally {
+      this._handling = false
     }
   },
 

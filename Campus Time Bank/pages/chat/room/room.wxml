@@ -1,5 +1,7 @@
 <!-- 聊天室：自定义导航栏（右侧「查看订单」）+ 消息区 + 底部输入栏 -->
-<view class="page room-page">
+<!-- ★ 真机反馈：不再用 input 的 adjust-position 让系统整页上推（会把导航栏/消息一起顶出屏幕），
+     改为自己按键盘高度缩短页面：导航栏与消息保持原位，输入栏正好落在键盘上方。 -->
+<view class="page room-page" style="height: {{pageHeight ? pageHeight + 'px' : '100vh'}};">
 
   <!-- ============ 自定义导航栏 ============ -->
   <nav-bar title="{{toName || '聊天'}}" bg="{{navBg}}" color="{{navColor}}" showBack="{{true}}" fixed="{{true}}">
@@ -24,10 +26,10 @@
   <!-- ============ 消息区 ============ -->
   <scroll-view
     class="msg-scroll"
-    style="height:{{scrollHeight}}px;"
     scroll-y
     scroll-with-animation
     scroll-into-view="{{scrollInto}}"
+    bindscroll="onScroll"
     bindscrolltoupper="onScrollUpper"
     upper-threshold="30"
   >
@@ -65,12 +67,13 @@
       </view>
     </view>
 
-    <!-- ★ 滚动锚点：固定指向列表底部 -->
-    <view id="msg-bottom" class="msg-bottom"></view>
+    <!-- ★ 滚动锚点（F-13）：两个底部锚点交替赋值，避免 scroll-into-view 同值不重触发 -->
+    <view id="msg-bottom-a" class="msg-bottom"></view>
+    <view id="msg-bottom-b" class="msg-bottom msg-bottom--alt"></view>
   </scroll-view>
 
   <!-- ============ 底部输入栏 ============ -->
-  <view class="input-bar">
+  <view class="input-bar {{keyboardHeight > 0 ? 'input-bar--kb' : ''}}">
     <view class="input-bar__plus" bindtap="onSendImage">＋</view>
     <input
       class="input-bar__input"
@@ -78,8 +81,8 @@
       placeholder="说点什么…"
       placeholder-class="input-bar__ph"
       confirm-type="send"
-      adjust-position="{{true}}"
-      cursor-spacing="20"
+      adjust-position="{{false}}"
+      cursor-spacing="0"
       maxlength="500"
       bindinput="onInput"
       bindconfirm="onSend"

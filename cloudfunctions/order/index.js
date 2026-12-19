@@ -22,7 +22,7 @@ const {
   creditLevelOf, orderLimitOf, changeCredit, addWalletLog, addNotice, sendSubscribe,
   partySnapshot, canOrderSkill,
   isAdminUser, checkText, SEC_SCENE,
-  orderCreditFactor, scaleCredit, isSuspiciouslyFast
+  orderCreditFactor, scaleCredit, isSuspiciouslyFast, cleanText
 } = require('./shared')
 
 /* ============================ 本地常量 ============================ */
@@ -50,6 +50,17 @@ const SUB_TEMPLATES = {
 /* ============================ 本地工具 ============================ */
 function levelTextOf(score) {
   return LEVEL_TEXT[creditLevelOf(score)] || '良好'
+}
+
+/**
+ * 把前端期望时间 'YYYY-MM-DD HH:mm' 按北京时间（UTC+8）转成毫秒时间戳（B57）。
+ * 不是该格式的自由文本（如历史调用里的「周六 15:00」）返回 null → 不做未来校验，保持兼容。
+ */
+function beijingTimeMs(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/.exec(String(s == null ? '' : s).trim())
+  if (!m) return null
+  const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]) - 8, Number(m[5]))
+  return isNaN(ms) ? null : ms
 }
 
 /** 订单补上「对我而言的角色」，与 utils/mock.js 的 withRole 保持一致 */
@@ -182,14 +193,44 @@ async function closeAndRefund(order, by, status, reason, remark, operator) {
 }
 
 /* ==================================================================
- * action: create —— 下单（冻结买家时间币）
+ * action: create —— 下单 / 接求助（冻结买家时间币）
+ * ------------------------------------------------------------------
+ * 两种技能类型的方向不同：
+ *   · offer（我能提供）：作者是服务者（卖家），点「立即预约」的人是买家 → 冻结点击者；
+ *   · need （我要求助）：作者是求助者（买家，出时间币），点「我能帮忙」的人是服务者 →
+ *     冻结求助帖作者，订单直接进入 ongoing（帮忙者已经确认接单）。
+ * 两种都只冻结买家时间币，等服务完成并由买家确认后才结算给服务者。
  * ================================================================== */
+
+/**
+ * 求助类（need）订单的前置校验
+ * 不能复用 canOrderSkill：它会以「买家 == 技能作者」为由拒绝求助帖作者自己。
+ */
+function canFulfillNeed(skill, helper, buyer, config) {
+  if (!skill) throw bizError(404, '求助不存在或已被删除')
+  if (skill.status !== 1) throw bizError(409, '该求助已下架，暂时无法接单')
+  if (skill.authorId === helper._openid) throw bizError(409, '不能接自己发布的求助')
+  if (helper.authStatus !== 2) throw bizError(403, '请先完成校园认证')
+  if (!buyer) throw bizError(404, '求助发布者不存在')
+  if (Number(buyer.status) === 0) throw bizError(409, '求助发布者账号已被封禁，暂时无法接单')
+  if (buyer.authStatus !== 2) throw bizError(403, '求助发布者尚未完成校园认证，暂不能接单')
+  const minCredit = Number.isFinite(config && config.minCreditToOrder) ? config.minCreditToOrder : 60
+  if ((buyer.creditScore || 0) < minCredit) {
+    throw bizError(403, `求助发布者信用分低于 ${minCredit}，暂不能接单`)
+  }
+  const price = Math.round(Number(skill.price) || 0)
+  if ((buyer.coins || 0) < price) {
+    throw bizError(409, `求助发布者时间币不足，还差 ${price - (buyer.coins || 0)} 枚，暂不能接单`)
+  }
+  return true
+}
+
 async function actionCreate(event, openid) {
   const skillId = event.skillId || event.id
   assert(skillId, '缺少技能参数 skillId')
 
   const config = await getConfig()
-  const buyer = await requireUser(openid)
+  const caller = await requireUser(openid)
 
   // ① 事务外快路径预检：只为尽早抛出友好错误，真正的判定仍在事务内
   let skill = null
@@ -199,28 +240,74 @@ async function actionCreate(event, openid) {
   } catch (e) {
     skill = null
   }
-  canOrderSkill(skill, buyer, config)
-  const seller = await getUser(skill.authorId)
+  const isNeed = !!(skill && skill.type === 'need')
+  // offer：caller=买家，作者=服务者；need：作者=买家（出币），caller=服务者（帮忙/收款）
+  let buyer = caller
+  let seller = null
+  if (isNeed) buyer = await getUser(skill.authorId)
 
-  // ② 同时进行中订单数上限（ARCHITECTURE §6.2 信用等级权益）
+  /*
+   * ★ B43 下单幂等：前端每次进入下单页生成一个 clientToken，同一次尝试（含网络超时重试）
+   *   复用同一个 token。若该买家已用此 token 建过单，直接返回原订单 ——
+   *   不重复冻结余额、不重复累加 orderCount / 发通知 / 写流水。
+   *   必须放在余额/信用分/同时进行订单数校验**之前**：重试时首单已扣款/已占用额度，
+   *   再走校验会把幂等重试误判成「余额不足 / 超出上限」。
+   */
+  const clientToken = String(event.clientToken || '').trim().slice(0, 80)
+  if (clientToken && buyer) {
+    try {
+      const dup = await db.collection(C.ORDERS)
+        .where({ buyerId: buyer._openid, clientToken })
+        .limit(1)
+        .get()
+      const existed = (dup.data || [])[0]
+      if (existed) {
+        return { orderId: existed._id, orderNo: existed.orderNo, duplicate: true }
+      }
+    } catch (e) {
+      // 幂等查询失败不阻断正常下单；前端仍有提交锁兜底
+      console.warn('[order.create] clientToken 幂等查询失败，继续正常下单：', (e && e.message) || e)
+    }
+  }
+
+  if (isNeed) {
+    seller = caller
+    canFulfillNeed(skill, caller, buyer, config)
+  } else {
+    canOrderSkill(skill, caller, config)
+    seller = await getUser(skill.authorId)
+    // 封禁用户的作品不可下单（B07）
+    if (seller && Number(seller.status) === 0) throw bizError(409, '发布者账号已被封禁，暂时无法下单')
+  }
+
+  // ② 同时进行中订单数上限（ARCHITECTURE §6.2 信用等级权益）—— 限制的是出币的买家
   const limit = orderLimitOf(buyer.creditScore)
   const activeRes = await db.collection(C.ORDERS)
     .where({ buyerId: buyer._openid, status: _.in(ACTIVE_STATUS) })
     .count()
   const active = activeRes.total || 0
   if (active >= limit) {
+    if (isNeed) {
+      throw bizError(409, `求助发布者当前的信用等级「${levelTextOf(buyer.creditScore)}」最多同时进行 ${limit} 单，现有 ${active} 单还没结束，暂时不能接单`)
+    }
     throw bizError(409, `你当前的信用等级「${levelTextOf(buyer.creditScore)}」最多同时进行 ${limit} 单，现有 ${active} 单还没结束，先处理完再来下单吧～`)
   }
 
   const orderNo = genOrderNo()
   const createTime = now()
   const expireTime = hoursLater(Number(config.orderExpireHours) || 24)
-  const remark = String(event.remark || '').slice(0, 200)
-  const expectTime = String(event.expectTime || '').slice(0, 50)
-  const contact = String(event.contact || '').slice(0, 50)
+  const remark = cleanText(event.remark == null ? '' : event.remark).trim().slice(0, 200)
+  const expectTime = cleanText(event.expectTime == null ? '' : event.expectTime).trim().slice(0, 50)
+  const contact = cleanText(event.contact == null ? '' : event.contact).trim().slice(0, 50)
 
-  // ★ 内容安全：留言会被服务方看到（空内容 checkText 会直接跳过，不白调接口）
-  await checkText(remark, { scene: SEC_SCENE.COMMENT, openid: buyer._openid, label: '留言' })
+  // ★ B57：标准格式的期望时间不能早于当前（允许 1 分钟时钟误差）；自由文本不拦
+  const expectMs = beijingTimeMs(expectTime)
+  if (expectMs !== null && expectMs < Date.now() - 60000) {
+    throw bizError(400, '期望时间不能早于当前时间，请重新选择')
+  }
+
+  // ★ 内容安全：留言会被对方看到（空内容 checkText 会直接跳过，不白调接口）
+  await checkText(remark, { scene: SEC_SCENE.COMMENT, openid: caller._openid, label: '留言' })
   const sellerInfo = seller
     ? partySnapshot(seller)
     : partySnapshot({
@@ -233,10 +320,18 @@ async function actionCreate(event, openid) {
     // 事务内重读技能与买家：价格、上架状态、余额都以同一份快照为准
     const sRes = await tx.collection(C.SKILLS).doc(skillId).get()
     const txSkill = sRes.data
-    const bRes = await tx.collection(C.USERS).doc(buyer._id).get()
+    assert(txSkill, '技能不存在或已被删除', 404)
+    const txIsNeed = txSkill.type === 'need'
+    // offer：买家是调用者；need：买家是求助帖作者（出币人）
+    const bRes = await tx.collection(C.USERS).doc(txIsNeed ? buyer._id : caller._id).get()
     const txBuyer = bRes.data
     assert(txBuyer, '用户不存在，请重新登录', 401)
-    canOrderSkill(txSkill, txBuyer, config)   // 上架中 / 不能买自己的 / 已认证 / 信用分 / 余额
+    if (txIsNeed) {
+      canFulfillNeed(txSkill, caller, txBuyer, config)
+    } else {
+      canOrderSkill(txSkill, txBuyer, config)   // 上架中 / 不能买自己的 / 已认证 / 信用分 / 余额
+      if (Number(txBuyer.status) === 0) throw bizError(409, '账号已被封禁，暂时无法下单')
+    }
 
     const amount = Math.round(Number(txSkill.price) || 0)
     assert(amount >= 1, '技能时间币价格异常，暂时无法下单')
@@ -246,14 +341,15 @@ async function actionCreate(event, openid) {
     const frozenCoins = (txBuyer.frozenCoins || 0) + amount
     const orderCount = (txSkill.orderCount || 0) + 1
 
-    await tx.collection(C.USERS).doc(buyer._id).update({
+    await tx.collection(C.USERS).doc(txBuyer._id).update({
       data: { coins, frozenCoins, updateTime: createTime }
     })
 
     const addRes = await tx.collection(C.ORDERS).add({
       data: {
-        _openid: buyer._openid,                 // 买家即创建者
+        _openid: txBuyer._openid,               // 买家即订单的记账主体
         orderNo,
+        clientToken,                            // B43 幂等键（旧客户端不传则为 ''）
         skillId,
         skillSnapshot: {                        // §3.4 严格快照
           title: txSkill.title || '',
@@ -263,21 +359,21 @@ async function actionCreate(event, openid) {
           images: txSkill.images || [],
           type: txSkill.type || 'offer'
         },
-        buyerId: buyer._openid,
+        buyerId: txBuyer._openid,
         buyerInfo: partySnapshot(txBuyer),
-        sellerId: txSkill.authorId,
-        sellerInfo,
+        sellerId: txIsNeed ? caller._openid : txSkill.authorId,
+        sellerInfo: txIsNeed ? partySnapshot(caller) : sellerInfo,
         amount,
-        status: 'waiting',
+        // 求助：点「我能帮忙」即视为帮忙者已接单，直接进入 ongoing；
+        // 提供：保持 waiting，等作者（服务者）确认接单。
+        status: txIsNeed ? 'ongoing' : 'waiting',
         remark,
         expectTime,
         contact,
-        timeline: [{
-          status: 'waiting',
-          time: createTime,
-          remark: '买家下单，时间币已冻结',
-          operator: buyer._openid
-        }],
+        timeline: [txIsNeed
+          ? { status: 'ongoing', time: createTime, remark: '帮忙者已接单，求助者时间币已冻结', operator: caller._openid }
+          : { status: 'waiting', time: createTime, remark: '买家下单，时间币已冻结', operator: caller._openid }
+        ],
         cancelBy: '',
         cancelReason: '',
         isRatedBuyer: false,
@@ -285,11 +381,11 @@ async function actionCreate(event, openid) {
         buyerScore: 0,
         sellerScore: 0,
         createTime,
-        acceptTime: null,
+        acceptTime: txIsNeed ? createTime : null,
         finishTime: null,
         confirmTime: null,
         cancelTime: null,
-        expireTime
+        expireTime: txIsNeed ? null : expireTime
       }
     })
 
@@ -304,35 +400,48 @@ async function actionCreate(event, openid) {
       coins,
       frozenCoins,
       title: txSkill.title || '校园技能服务',
-      sellerId: txSkill.authorId
+      sellerId: txIsNeed ? caller._openid : txSkill.authorId,
+      buyerId: txBuyer._openid,
+      isNeed: txIsNeed
     }
   })
 
   // —— 事务外补写（失败不阻断，订单已成立）——
   await bestEffort('create.walletLog', () => addWalletLog({
-    openid: buyer._openid,
+    openid: r.buyerId,
     type: 'freeze',
     amount: -r.amount,
     balance: r.coins,
     frozen: r.frozenCoins,
     orderId: r.orderId,
     orderNo: r.orderNo,
-    remark: `下单冻结：${r.title}`
+    remark: `${r.isNeed ? '求助冻结' : '下单冻结'}：${r.title}`
   }))
-  await bestEffort('create.notice', () => addNotice({
-    openid: r.sellerId,
-    type: 'order',
-    title: '收到新订单',
-    content: `${buyer.nickName || '有同学'} 想要你的「${r.title}」，快去看看吧。`,
-    orderId: r.orderId
-  }))
-  const orderLite = { orderNo: r.orderNo, amount: r.amount, skillSnapshot: { title: r.title } }
-  await bestEffort('create.subscribe', () => sendSubscribe({
-    openid: r.sellerId,
-    templateId: tplId(config, 'ORDER_CREATE'),
-    page: `pages/order/detail/detail?orderId=${r.orderId}`,
-    data: subPayload(orderLite, '有新的订单待接单')
-  }))
+  if (isNeed) {
+    // 求助：帮忙者（caller）主动接单，通知求助帖作者（买家）
+    await bestEffort('create.notice', () => addNotice({
+      openid: r.buyerId,
+      type: 'order',
+      title: '有人愿意帮忙',
+      content: `${caller.nickName || '一位同学'} 愿意帮你「${r.title}」，快去聊聊具体时间吧。`,
+      orderId: r.orderId
+    }))
+  } else {
+    await bestEffort('create.notice', () => addNotice({
+      openid: r.sellerId,
+      type: 'order',
+      title: '收到新订单',
+      content: `${caller.nickName || '有同学'} 想要你的「${r.title}」，快去看看吧。`,
+      orderId: r.orderId
+    }))
+    const orderLite = { orderNo: r.orderNo, amount: r.amount, skillSnapshot: { title: r.title } }
+    await bestEffort('create.subscribe', () => sendSubscribe({
+      openid: r.sellerId,
+      templateId: tplId(config, 'ORDER_CREATE'),
+      page: `pages/order/detail/detail?orderId=${r.orderId}`,
+      data: subPayload(orderLite, '有新的订单待接单')
+    }))
+  }
 
   return { orderId: r.orderId, orderNo: r.orderNo }
 }
@@ -846,10 +955,20 @@ async function actionCounts(event, openid) {
   // 保证列表和角标立刻是最新的；真正的兜底交给 autoTask 定时触发器。
   await handleTimeouts({ batch: 20 })
 
-  const mine = extra => _.or([
-    Object.assign({ buyerId: openid }, extra),
-    Object.assign({ sellerId: openid }, extra)
-  ])
+  // ★ 可按角色统计：role='buyer' 只算「我买到的」，role='seller' 只算「我接的单」；
+  //   不传则保持旧口径（买卖双方合并）。「我的接单」顶部统计必须传 seller，
+  //   否则会把我作为买家的订单也数进去（2026-12-19 排查 B14）。
+  const role = event && event.role
+  const onlyBuyer = role === 'buyer'
+  const onlySeller = role === 'seller'
+  const mine = extra => onlyBuyer
+    ? Object.assign({ buyerId: openid }, extra)
+    : (onlySeller
+      ? Object.assign({ sellerId: openid }, extra)
+      : _.or([
+        Object.assign({ buyerId: openid }, extra),
+        Object.assign({ sellerId: openid }, extra)
+      ]))
   const countOf = extra => db.collection(C.ORDERS).where(mine(extra)).count()
 
   const [waiting, ongoing, confirming, finished, canceled] = await Promise.all([

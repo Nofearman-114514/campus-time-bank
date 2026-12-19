@@ -269,4 +269,26 @@ module.exports = async function (t) {
   const cntSeller = await t.call('order', 'o_sel', 'counts', {})
   t.eq(rq.code, 0, '另一买家下单成功')
   t.eq(cntSeller.data.waiting, 1, 'counts 合并买卖双方（卖家侧看到 new 单）')
+
+  /* ---- B14：counts 支持按角色过滤（我的接单统计只算 seller） ---- */
+  t.putOrder({
+    buyerId: 'o_sel', buyerInfo: { nickName: '卖家思远', avatarUrl: '', creditScore: 110 },
+    sellerId: 'o_weak', sellerInfo: { nickName: '路人同学', avatarUrl: '', creditScore: 100 },
+    status: 'waiting', expireTime: new Date(Date.now() + 24 * t.HOUR)
+  })
+  const cS = await t.call('order', 'o_sel', 'counts', { role: 'seller' })
+  t.eq(cS.code, 0, "counts({ role:'seller' }) 调用成功")
+  t.eq(cS.data.waiting, 1, "★ 卖家角色统计：只算自己作为 seller 的 1 单（不含自己作为 buyer 的 1 单）")
+  t.eq(cS.data.ongoing, 1, "★ 卖家角色统计：ongoing=1（自己接的那单）")
+  const cB = await t.call('order', 'o_sel', 'counts', { role: 'buyer' })
+  t.eq(cB.data.waiting, 1, "★ 买家角色统计：只算自己作为 buyer 的 1 单")
+  t.eq(cB.data.ongoing, 0, "★ 买家角色统计不含自己作为 seller 的 ongoing 单")
+  const cAll = await t.call('order', 'o_sel', 'counts', {})
+  t.eq(cAll.data.waiting, 2, '不传 role：保持旧口径，买卖合并 waiting=2')
+  t.eq(cAll.data.ongoing, 1, '不传 role：保持旧口径，买卖合并 ongoing=1')
+  const cBuySeller = await t.call('order', 'o_buy', 'counts', { role: 'seller' })
+  t.eq(cBuySeller.data.ongoing, 0, 'o_buy 没有接过单：role=seller 全 0（不会把自己的买家单算进接单）')
+  const cBuyBuyer = await t.call('order', 'o_buy', 'counts', { role: 'buyer' })
+  t.eq(cBuyBuyer.data.ongoing, 1, 'o_buy role=buyer ongoing=1')
+  t.eq(cBuyBuyer.data.canceled, 1, 'o_buy role=buyer canceled=1')
 }

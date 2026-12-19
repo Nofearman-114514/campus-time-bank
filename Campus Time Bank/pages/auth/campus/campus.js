@@ -41,7 +41,8 @@ Page({
     images: [],           // 学生证/校园卡：本地临时路径 或 fileID
     maxImages: MAX_IMAGES,
     agree: false,
-    submitting: false
+    submitting: false,
+    withdrawing: false
   },
 
   /* ================================================================
@@ -79,7 +80,7 @@ Page({
 
     this.buildSteps(status)
 
-    this.setData({
+    const patch = {
       status: status,
       auth: constants.AUTH_STATUS[status] || constants.AUTH_STATUS[0],
       authTime: u.authTime ? util.formatDate(u.authTime) : '',
@@ -90,7 +91,24 @@ Page({
       showForm: status === 0 || status === 3,
       // 学校默认取用户资料里的校园，没有则「广东职业技术学院」
       'form.campus': u.campus || '广东职业技术学院'
-    })
+    }
+    /*
+     * 需要展示表单时（未提交 / 被驳回 / 撤回后），把上次提交的资料回填进来：
+     * 尤其是「被驳回后重新进入」与「撤回并重新填写」—— 以前只回填学校，
+     * 姓名 / 学号 / 学院 / 专业 / 证件全被清空，用户得重填一遍（2026-12-19 排查）。
+     * 只在当前表单为空时回填，避免 onShow 的刷新覆盖用户正在输入的内容。
+     */
+    if (status === 0 || status === 3) {
+      const f = this.data.form || {}
+      if (u.realName && !f.realName) patch['form.realName'] = u.realName
+      if (u.studentNo && !f.studentNo) patch['form.studentNo'] = u.studentNo
+      if (u.college && !f.college) patch['form.college'] = u.college
+      if (u.major && !f.major) patch['form.major'] = u.major
+      if ((!this.data.images || !this.data.images.length) && Array.isArray(u.authImages) && u.authImages.length) {
+        patch.images = u.authImages.slice(0, MAX_IMAGES)
+      }
+    }
+    this.setData(patch)
   },
 
   /** 学号脱敏展示 */
@@ -102,11 +120,16 @@ Page({
 
   /** 构建三步时间轴：done 已完成 / current 当前 / todo 未到 */
   buildSteps(status) {
-    const idx = status === 2 ? 2 : (status === 1 ? 1 : 0)
-    const steps = STEP_TEXTS.map((text, i) => ({
-      text: text,
-      state: i < idx ? 'done' : (i === idx ? 'current' : 'todo')
-    }))
+    /*
+     * ★ 以前用同一个 idx 标 current：已通过(2)时第三步「认证完成」变成「进行中」，
+     *   被驳回(3)时第一步「提交资料」也显示「进行中」。改为按状态给出明确的三步状态。
+     */
+    let states
+    if (status === 2) states = ['done', 'done', 'done']          // 已通过：三步都完成
+    else if (status === 1) states = ['done', 'current', 'todo'] // 审核中：第二步进行中
+    else if (status === 3) states = ['done', 'done', 'todo']    // 已驳回：审核已结束、认证未完成
+    else states = ['current', 'todo', 'todo']                   // 未提交：第一步进行中
+    const steps = STEP_TEXTS.map((text, i) => ({ text: text, state: states[i] }))
     this.setData({ steps: steps })
   },
 
@@ -189,9 +212,35 @@ Page({
    * 撤回重填（审核中）
    * ================================================================ */
   async onWithdraw() {
+    if (this.data.withdrawing) return
     if (!(await util.confirm('撤回后可以重新填写资料并再次提交，确认撤回吗？'))) return
-    this.setData({ showForm: true })
-    util.toast('请修改后重新提交')
+    const app = getApp()
+    this.setData({ withdrawing: true })
+    util.loading('撤回中')
+    try {
+      // ★ 真正调云端撤回（2026-12-19 修复：以前只 here 切前端表单，服务端仍审核中，重提交必 409）
+      await api.login.withdrawCampusAuth({})
+      // ★ N-03：撤回成功先按结果更新本地用户态，再用 fresh 刷新（不复用写前在途旧任务）；
+      //   刷新失败也保留本地状态，避免误报「撤回失败」。
+      const confirmed = { authStatus: 0, authRemark: '', authTime: null }
+      const g = app.globalData
+      g.userInfo = Object.assign({}, g.userInfo || {}, confirmed)
+      try {
+        await app.refreshUser(true)
+      } catch (e) {
+        // ★ N-03 边界：fresh 失败再写回本地已撤回状态，防旧快照覆盖
+        const g2 = app.globalData
+        g2.userInfo = Object.assign({}, g2.userInfo || {}, confirmed)
+      }
+      this.syncFromGlobal()
+      util.hideLoading()
+      util.toastOk('已撤回，请修改后重新提交')
+    } catch (e) {
+      util.hideLoading()
+      util.toast((e && e.message) || '撤回失败')
+    } finally {
+      this.setData({ withdrawing: false })
+    }
   },
 
   onToggleDetail() {
@@ -236,7 +285,25 @@ Page({
         authImages: this.data.images
       })
 
-      await app.refreshUser()
+      /*
+       * ★ F-19 + N-03：提交已经成功，先按提交结果更新本地用户态（authStatus=1），
+       *   再用 fresh 刷新最新登录态（不复用写前发起的在途旧任务，避免旧快照把状态写回 0）。
+       *   刷新失败不能反过来报「提交失败」，否则用户重提会被 409「审核中」拒绝。
+       */
+      const confirmed = {
+        authStatus: 1,
+        authRemark: '',
+        authTime: Date.now()
+      }
+      const g = app.globalData
+      g.userInfo = Object.assign({}, g.userInfo || {}, confirmed)
+      try {
+        await app.refreshUser(true)
+      } catch (e) {
+        // ★ N-03 边界：fresh 失败再写回本地审核中状态，防旧快照覆盖
+        const g2 = app.globalData
+        g2.userInfo = Object.assign({}, g2.userInfo || {}, confirmed)
+      }
 
       // 切换到「审核中」展示
       this.buildSteps(1)

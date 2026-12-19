@@ -7,7 +7,7 @@
     <view class="admin-bar__main">
       <view class="admin-bar__kicker">管理员控制台</view>
       <view class="admin-bar__title">用户管理</view>
-      <view class="admin-bar__sub">搜索昵称 / 学号 · 封禁 · 角色 · 时间币调整</view>
+      <view class="admin-bar__sub">搜索昵称 / 学号 / openid · 封禁 · 角色 · 时间币调整</view>
     </view>
     <view class="admin-bar__side">
       <view class="admin-bar__num">{{total}}</view>
@@ -23,7 +23,7 @@
         class="admin-search__input"
         type="text"
         value="{{keyword}}"
-        placeholder="搜索昵称或学号"
+        placeholder="搜索昵称 / 学号 / openid"
         placeholder-class="admin-search__ph"
         confirm-type="search"
         bindinput="onKeyword"

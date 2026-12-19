@@ -20,6 +20,11 @@
       <loading-skeleton type="list" count="{{3}}" />
     </view>
 
+    <block wx:elif="{{configError}}">
+      <view class="field-tip">配置加载失败。为避免用默认值覆盖线上配置，已禁用保存。</view>
+      <button class="btn btn--primary btn--block mt" bindtap="loadConfig">重新加载配置</button>
+    </block>
+
     <block wx:else>
       <view class="form-row">
         <text class="form-row__label">注册赠送时间币</text>
@@ -63,7 +68,7 @@
         <view class="field-tip">这段文案会出现在用户端「关于 / 平台规则」页面，长度建议 80~200 字。</view>
       </view>
 
-      <button class="btn btn--primary btn--block mt" bindtap="saveConfig" disabled="{{saving}}">
+      <button class="btn btn--primary btn--block mt" bindtap="saveConfig" disabled="{{saving || configError}}">
         {{saving ? '保存中…' : '保存全局参数'}}
       </button>
     </block>
@@ -152,7 +157,7 @@
           class="form-row__input"
           type="text"
           value="{{bannerForm.link}}"
-          placeholder="选填，如 /pages/auth/campus/campus"
+          placeholder="选填：站内路径（如 /pages/auth/campus/campus）或 https:// 外链"
           placeholder-class="ph"
           data-key="link"
           bindinput="onBannerField"
@@ -181,7 +186,7 @@
 
     <view class="row gap mt">
       <button class="btn btn--gray flex-1" bindtap="closeBannerForm">取消</button>
-      <button class="btn btn--primary flex-1" bindtap="submitBanner">{{uploading ? '上传中…' : '保存'}}</button>
+      <button class="btn btn--primary flex-1" disabled="{{uploading}}" bindtap="submitBanner">{{uploading ? '上传中…' : '保存'}}</button>
     </view>
   </view>
 

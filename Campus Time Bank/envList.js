@@ -119,8 +119,13 @@ module.exports = {
   SUBSCRIBE_TEMPLATES,
   QQMAP_KEY,
 
-  /** 开发期调试日志开关 */
-  DEBUG: true,
+  /**
+   * 调试日志开关（★ P-02）：在线环境默认关闭；仅 MOCK 模式或 envList.local.js 显式 DEBUG:true 时开启。
+   * 用 getter 以便管理员切换调试模式后即时生效（envList.local.js 不写 DEBUG 时不再强制打开）。
+   */
+  get DEBUG() {
+    return LOCAL.DEBUG === true || isMock()
+  },
 
   /** 云函数调用超时（毫秒） */
   TIMEOUT: 15000,

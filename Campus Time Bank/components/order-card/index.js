@@ -71,6 +71,8 @@ Component({
       const images = snap.images || []
 
       const rated = r === 'buyer' ? !!o.isRatedBuyer : !!o.isRatedSeller
+      // 求助帖的买家是求助者（作者）；从服务者视角看，对方应显示「求助者」
+      const isNeedOrder = snap.type === 'need'
 
       this.setData({
         statusText: STATUS_TEXT[o.status] || '未知',
@@ -80,7 +82,7 @@ Component({
         hasImage: images.length > 0,
         durationText: DURATION_TEXT[snap.duration] || (snap.duration ? snap.duration + ' 分钟' : ''),
         roleText: r === 'buyer' ? '我买到的' : '我接的单',
-        counterpartTitle: r === 'buyer' ? '服务者' : '买家',
+        counterpartTitle: r === 'buyer' ? '服务者' : (isNeedOrder ? '求助者' : '买家'),
         counterpart: (r === 'buyer' ? o.sellerInfo : o.buyerInfo) || {},
         rated,
         actions: this._buildActions(o, r, rated)

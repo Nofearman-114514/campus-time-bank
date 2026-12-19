@@ -46,14 +46,18 @@ Page({
         _id: c._id,
         name: c.name || '未命名分类',
         icon: c.icon || '✨',
-        sort: Number(c.sort || 0),
+        // ★ B31：0 是合法排序号，不能被 || 0 吞成别的值
+        sort: c.sort === undefined || c.sort === null || c.sort === '' ? 0 : Number(c.sort),
         status: Number(c.status === undefined ? 1 : c.status),
         statusText: Number(c.status === undefined ? 1 : c.status) ? '启用' : '停用',
-        skillCount: null
+        // ★ B35：后端 admin.categories 逐分类精确统计返回 skillCount（不再只数前 50 条技能）
+        skillCount: c.skillCount === undefined || c.skillCount === null ? null : Number(c.skillCount)
       })).sort((a, b) => a.sort - b.sort)
 
-      this.setData({ list, loading: false })
-      this.loadSkillCounts()
+      const ready = list.every(c => c.skillCount !== null)
+      this.setData({ list, loading: false, skillCountReady: ready })
+      // 兼容未返回 skillCount 的旧后端：分页拉全量兜底统计
+      if (!ready) this.loadSkillCounts()
     } catch (e) {
       this.setData({ loading: false })
       util.toast(e.message)
@@ -63,9 +67,18 @@ Page({
   /** 统计各分类下的技能数（失败不影响主流程，仅不展示数量） */
   async loadSkillCounts() {
     try {
-      const res = (await api.admin.skills({ page: 1, size: 200 })) || {}
+      // ★ B35：旧实现只拉一页（被截到 50 条），这里改为分页拉全量再统计
+      let all = []
+      let page = 1
+      let hasMore = true
+      while (hasMore && page <= 50) {
+        const res = (await api.admin.skills({ page, size: 50 })) || {}
+        all = all.concat(res.list || [])
+        hasMore = !!res.hasMore
+        page += 1
+      }
       const map = {}
-      ;(res.list || []).forEach(s => {
+      all.forEach(s => {
         const k = s.categoryId || 'unknown'
         map[k] = (map[k] || 0) + 1
       })
@@ -137,6 +150,8 @@ Page({
   noop() { /* 阻止弹层点击穿透 */ },
 
   async submitForm() {
+    // ★ F-15：提交锁，连点只发一次，避免重复新增分类
+    if (this._formBusy) return
     const f = this.data.form
     const name = util.trimAll(f.name)
     const icon = util.trimAll(f.icon) || '✨'
@@ -147,6 +162,7 @@ Page({
     const params = { name, icon, sort: Number(f.sort), status: f.status }
     if (f.id) params._id = f.id
 
+    this._formBusy = true
     util.loading('保存中')
     try {
       await api.admin.saveCategory(params)
@@ -157,27 +173,34 @@ Page({
     } catch (e) {
       util.hideLoading()
       util.toast(e.message)
+    } finally {
+      this._formBusy = false
     }
   },
 
   async onDelete(e) {
+    if (this._deleteBusy) return
     const id = e.currentTarget.dataset.id
     const c = this.data.list.find(x => x._id === id)
     if (!c) return
     const extra = c.skillCount ? `\n该分类下已有 ${c.skillCount} 个技能，删除会被服务端拒绝。` : ''
-    const ok = await util.confirm(`确认删除分类「${c.name}」？删除后不可恢复。${extra}`, '删除分类')
-    if (!ok) return
-
-    util.loading('删除中')
+    this._deleteBusy = true
     try {
-      await api.admin.deleteCategory({ _id: c._id })
-      util.hideLoading()
-      util.toastOk('已删除')
-      this.loadList()
-    } catch (err) {
-      util.hideLoading()
-      // 409：该分类下还有技能（后端返回的中文提示直接展示）
-      util.toast(err.message)
+      const ok = await util.confirm(`确认删除分类「${c.name}」？删除后不可恢复。${extra}`, '删除分类')
+      if (!ok) return
+      util.loading('删除中')
+      try {
+        await api.admin.deleteCategory({ _id: c._id })
+        util.hideLoading()
+        util.toastOk('已删除')
+        this.loadList()
+      } catch (err) {
+        util.hideLoading()
+        // 409：该分类下还有技能（后端返回的中文提示直接展示）
+        util.toast(err.message)
+      }
+    } finally {
+      this._deleteBusy = false
     }
   }
 })

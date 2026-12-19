@@ -122,6 +122,8 @@ Page({
     const o = order || {}
     const st = constants.ORDER_STATUS[o.status] || constants.ORDER_STATUS.closed
     const snap = o.skillSnapshot || {}
+    // 求助帖：作者是买家（出币的求助者），点「我能帮忙」的人是服务者
+    const isNeedOrder = snap.type === 'need'
     // ★ role 可能是 'admin'（非参与方的管理员查看）：此时既不是买家也不是卖家，
     //   绝不能走「取对方信息」的分支（否则会推出一个错误的对家），也不允许任何状态操作。
     const isParty = role === 'buyer' || role === 'seller'
@@ -147,7 +149,7 @@ Page({
 
       counterpart,
       counterpartId,
-      counterpartTitle: isParty ? (isBuyer ? '服务者' : '买家') : '',
+      counterpartTitle: isParty ? (isBuyer ? '服务者' : (isNeedOrder ? '求助者' : '买家')) : '',
 
       createTimeText: util.formatTime(o.createTime) || '—',
       acceptTimeText: util.formatTime(o.acceptTime) || '—',
@@ -174,6 +176,12 @@ Page({
    * 记录时间戳（this._autoConfirmAt）后用统一的文案方法渲染，倒计时每 30s 复用它。
    */
   buildAutoConfirmText(o, cfg) {
+    // ★ F-10：只有「待确认(confirming)」才需要自动确认倒计时；
+    //   finished 订单同样有 finishTime，之前会误设 _autoConfirmAt → 30s 定时器常驻 setData。
+    if (!o || o.status !== 'confirming') {
+      this._autoConfirmAt = 0
+      return ''
+    }
     const hours = cfg.confirmExpireHours || 72
     const finish = util.toDate(o.finishTime)
     if (!finish) {
@@ -230,10 +238,13 @@ Page({
   buildCoinFlow(o, role) {
     const amount = o.amount || 0
     const isBuyer = role !== 'seller'
+    const isNeedOrder = !!(o.skillSnapshot && o.skillSnapshot.type === 'need')
     const flow = [{
       icon: '🔒',
-      title: '下单冻结',
-      text: `买家下单时冻结 ${amount} 枚时间币（可用余额减少，冻结额增加）`
+      title: isNeedOrder ? '接单冻结' : '下单冻结',
+      text: isNeedOrder
+        ? `帮忙者接单时，求助者冻结 ${amount} 枚时间币（可用余额减少，冻结额增加）`
+        : `买家下单时冻结 ${amount} 枚时间币（可用余额减少，冻结额增加）`
     }]
 
     if (o.status === 'canceled' || o.status === 'closed') {

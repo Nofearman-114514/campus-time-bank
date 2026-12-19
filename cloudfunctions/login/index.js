@@ -1,7 +1,7 @@
 /**
  * login —— 登录 / 资料 / 校园认证（ARCHITECTURE.md §4.1）
  * ==================================================================
- * action：login | updateProfile | submitCampusAuth | bindPhone | getUser | updateLocation
+ * action：login | updateProfile | submitCampusAuth | withdrawCampusAuth | bindPhone | getUser | updateLocation
  *
  * 约定：
  *  · 全库以 _openid 作为用户唯一标识（§3.1）
@@ -12,7 +12,7 @@ const {
   cloud, db, C, _,
   wrap, bizError, assert,
   now, getOpenId, getUser, getConfig,
-  publicUser, authorSnapshot, addWalletLog, addNotice
+  publicUser, authorSnapshot, addWalletLog, addNotice, cleanText
 } = require('./shared')
 
 /* ============================ 常量 ============================ */
@@ -37,8 +37,8 @@ const MAX_AUTH_IMAGES = 4
 
 /* ============================ 工具 ============================ */
 
-/** 学号可能带前后空格 */
-const str = v => (v === undefined || v === null ? '' : String(v).trim())
+/** 学号可能带前后空格；同时清洗零宽字符（B52：避免昵称/姓名只填 U+200B 也通过非空） */
+const str = v => (v === undefined || v === null ? '' : cleanText(v).trim())
 
 /** 截断，避免超长文本写库 */
 const cut = (s, n) => (s.length > n ? s.slice(0, n) : s)
@@ -333,6 +333,31 @@ async function actionSubmitCampusAuth(event) {
   return { authStatus: 1 }
 }
 
+/**
+ * withdrawCampusAuth —— 撤回「审核中」的校园认证，回到可重新填写的状态
+ * ------------------------------------------------------------------
+ * ★ 之前前端「撤回并重新填写」只切了本地表单、没调任何接口：
+ *   服务端 authStatus 仍是 1，重新提交必然被「认证资料审核中」409 拦下。
+ *   这里把状态改回 0（未提交/未认证），但**保留已填写的资料与凭证**
+ *   （realName/studentNo/college/major/authImages 不清），前端可回填后修改重提。
+ *   只有审核中（1）能撤回；已通过（2）与已被驳回（3）不需要/不能撤回。
+ */
+async function actionWithdrawCampusAuth() {
+  const openid = requireOpenId()
+  const user = await requireAccount(openid)
+  assert(user.authStatus === 1, '当前没有审核中的认证申请，无需撤回', 409)
+  const t = now()
+  await db.collection(C.USERS).doc(user._id).update({
+    data: {
+      authStatus: 0,
+      authRemark: '',
+      authTime: null,
+      updateTime: t
+    }
+  })
+  return { authStatus: 0 }
+}
+
 /** bindPhone —— 用 getPhoneNumber 的 code 换手机号（失败降级为空字符串，不抛错） */
 async function actionBindPhone(event) {
   const openid = requireOpenId()
@@ -409,6 +434,7 @@ exports.main = wrap(async (event, context) => {
     case 'login': return actionLogin(event, context)
     case 'updateProfile': return actionUpdateProfile(event, context)
     case 'submitCampusAuth': return actionSubmitCampusAuth(event, context)
+    case 'withdrawCampusAuth': return actionWithdrawCampusAuth(event, context)
     case 'bindPhone': return actionBindPhone(event, context)
     case 'getUser': return actionGetUser(event, context)
     case 'updateLocation': return actionUpdateLocation(event, context)

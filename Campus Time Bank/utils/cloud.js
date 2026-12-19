@@ -6,7 +6,7 @@
  * ------------------------------------------------------------------
  */
 const envList = require('../envList')
-const { envId, DEBUG, TIMEOUT } = envList
+const { envId, TIMEOUT } = envList
 /** ★ 每次调用都重新求值：管理员切换调试模式后无需重启 */
 const isMock = () => envList.isMock()
 
@@ -29,7 +29,8 @@ function initCloud() {
 }
 
 function log() {
-  if (DEBUG) console.log.apply(console, ['[cloud]'].concat(Array.prototype.slice.call(arguments)))
+  // ★ P-02：动态读取 envList.DEBUG（在线默认关；MOCK 或本地显式 DEBUG:true 才开）
+  if (envList.DEBUG) console.log.apply(console, ['[cloud]'].concat(Array.prototype.slice.call(arguments)))
 }
 
 /** 业务异常（携带 code，页面可据此做特殊处理） */

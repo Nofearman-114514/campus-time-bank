@@ -3,11 +3,37 @@
   <!-- 申诉对象 -->
   <view class="card">
     <view class="sec-title"><text class="sec-title__text">申诉对象</text></view>
-    <view class="ap-row">
-      <text class="ap-row__k">{{typeText}}</text>
-      <text class="ap-row__v">{{targetTitle || targetId}}</text>
-    </view>
-    <view class="ap-tip">请如实说明情况。申诉会提交给管理员人工复核，成立后系统会撤销原处置。</view>
+
+    <!-- 由入口参数指定（带了 type + targetId） -->
+    <block wx:if="{{fixedTarget}}">
+      <view class="ap-row">
+        <text class="ap-row__k">{{typeText}}</text>
+        <text class="ap-row__v">{{targetTitle || targetId}}</text>
+      </view>
+      <view class="ap-tip">请如实说明情况。申诉会提交给管理员人工复核，成立后系统会撤销原处置。</view>
+    </block>
+
+    <!-- 从「我的 → 我的申诉」进入：自动列出近 7 天内可申诉的处置，点选一条 -->
+    <block wx:else>
+      <view class="ap-tip">近 7 天（168 小时）内被扣的信用分、被违规下架的技能可以申诉。请先点选一条作为本次申诉对象。</view>
+      <view wx:if="{{targetsLoading}}" class="ap-empty">正在查找可申诉的处置…</view>
+      <view wx:elif="{{!targets.length}}" class="ap-empty">暂无可申诉的处置</view>
+      <view wx:else class="ap-targets">
+        <view
+          wx:for="{{targets}}"
+          wx:key="key"
+          class="ap-target {{selectedKey === item.key ? 'ap-target--on' : ''}}"
+          data-key="{{item.key}}"
+          bindtap="onPickTarget"
+        >
+          <view class="ap-target__head">
+            <text class="tag tag--info ap-target__type">{{item.typeText}}</text>
+            <text class="ap-target__title">{{item.targetTitle}}</text>
+          </view>
+          <text class="ap-target__time">{{item.timeText}}</text>
+        </view>
+      </view>
+    </block>
   </view>
 
   <!-- 申诉理由 -->
@@ -26,9 +52,10 @@
     />
 
     <view class="ap-imgs">
-      <view class="ap-img" wx:for="{{images}}" wx:key="*this" data-index="{{index}}" bindtap="onRemoveImage">
-        <image class="ap-img__inner" src="{{item}}" mode="aspectFill" />
-        <text class="ap-img__del">×</text>
+      <view class="ap-img" wx:for="{{images}}" wx:key="*this">
+        <!-- 点图预览；删除走独立的 × 按钮并二次确认（B29） -->
+        <image class="ap-img__inner" src="{{item}}" mode="aspectFill" data-index="{{index}}" bindtap="onPreviewImage" />
+        <text class="ap-img__del" data-index="{{index}}" catchtap="onRemoveImage">×</text>
       </view>
       <view wx:if="{{images.length < maxImages}}" class="ap-img ap-img--add" bindtap="onPickImage">
         <text class="ap-img__plus">+</text>
@@ -36,8 +63,8 @@
       </view>
     </view>
 
-    <view class="btn btn--primary ap-submit {{submitting ? 'is-disabled' : ''}}" bindtap="onSubmit">
-      {{submitting ? '提交中…' : '提交申诉'}}
+    <view class="btn btn--primary ap-submit {{submitting || !targetId ? 'is-disabled' : ''}}" bindtap="onSubmit">
+      {{!targetId ? '请先选择申诉对象' : (submitting ? '提交中…' : '提交申诉')}}
     </view>
   </view>
 

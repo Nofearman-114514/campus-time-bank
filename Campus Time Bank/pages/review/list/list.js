@@ -28,6 +28,9 @@ Page({
     total: 0,
     loading: true,
     loadingMore: false,
+    /* ★ F-20：加载失败错误态（不再伪装成空评价列表） */
+    loadError: false,
+    loadErrorText: '',
 
     /* 综合评分 */
     avgScore: 0,
@@ -48,23 +51,26 @@ Page({
   },
 
   onShow() {
-    // 从评价页返回后刷新
-    if (this._loaded) this.loadList(true)
+    // 从评价页返回后静默刷新（P-04：保留旧内容不闪骨架）；首次 onShow 紧跟 onLoad 不重复
+    if (this._loaded) this.loadList(true, true)
     this._loaded = true
   },
 
   /* ================================================================
    * 数据加载
    * ================================================================ */
-  async loadList(reset) {
-    if (this._loading) return
-    this._loading = true
+  async loadList(reset, silent) {
+    // ★ B15：loadMore 才防重；切换「收到的/我发出的」一律发新请求，用序号丢弃旧响应
+    if (!reset && (this.data.loading || this.data.loadingMore)) return
+    const seq = (this._listSeq = (this._listSeq || 0) + 1)
     const page = reset ? 1 : this.data.page + 1
     const role = this.data.role
-    this.setData(reset ? { loading: true } : { loadingMore: true })
+    // silent（P-04）：onShow / 下拉刷新保留旧内容，不闪骨架
+    this.setData(reset ? { loading: !silent, loadingMore: false, loadError: false, loadErrorText: '' } : { loadingMore: true })
 
     try {
       const res = await api.user.reviews({ role, page, size: PAGE_SIZE })
+      if (seq !== this._listSeq) return
       const fresh = ((res && res.list) || []).map(r => this.decorate(r))
       const list = reset ? fresh : this.data.list.concat(fresh)
       const total = (res && res.total) || list.length
@@ -75,25 +81,54 @@ Page({
         total,
         hasMore: !!(res && res.hasMore),
         loading: false,
-        loadingMore: false
+        loadingMore: false,
+        loadError: false,
+        loadErrorText: ''
       }
+      // 「发出的评价」总数也要显示在顶部（以前只在 received 分支赋值，sent 恒为 0）
+      patch.scoreCount = total
       // 综合评分只在「收到的评价」页显示
       if (role === 'received') {
         if (reset) {
-          const weighted = credit.weightedRating(fresh)
-          const backend = this.backendAvg()
-          patch.avgScore = weighted || backend || 0
-          patch.scoreSource = weighted ? 'weighted' : (backend ? 'backend' : '')
+          /*
+           * ★ B39：综合评分必须是「全部收到的评价」的加权分，不是第一页的加权分。
+           *   优先用后端全量值 avgScore / scoreCount；旧云端或尚未返回这两个字段的
+           *   mock 走分页兜底（按 total 拉全部可见评价），保证不把第一页当全部。
+           */
+          const hasBackendAvg = res && res.avgScore !== undefined && res.avgScore !== null && res.avgScore !== ''
+          if (hasBackendAvg) {
+            patch.avgScore = Number(res.avgScore) || 0
+            patch.scoreSource = 'weighted'
+            if (res.scoreCount !== undefined && res.scoreCount !== null && res.scoreCount !== '') {
+              patch.scoreCount = Number(res.scoreCount) || 0
+            }
+          } else {
+            const all = await this.fetchAllReceived()
+            if (seq !== this._listSeq) return
+            const weighted = credit.weightedRating(all)
+            const backend = this.backendAvg()
+            patch.avgScore = weighted || backend || 0
+            patch.scoreSource = weighted ? 'weighted' : (backend ? 'backend' : '')
+            patch.scoreCount = total || all.length
+          }
         }
-        patch.scoreCount = total
       }
       this.setData(patch)
     } catch (e) {
-      this.setData({ loading: false, loadingMore: false })
-      util.toast(e.message)
-    } finally {
-      this._loading = false
+      if (seq !== this._listSeq) return
+      const msg = (e && (e.message || e.errMsg)) || '加载失败，请重试'
+      const hasList = (this.data.list || []).length > 0
+      this.setData(Object.assign({ loading: false, loadingMore: false },
+        (!hasList ? { loadError: true, loadErrorText: msg } : { loadError: false })))
+      // ★ M-02：静默刷新失败保留旧内容且不弹错；首次加载/重试（非 silent）才 toast
+      if (!silent) util.toast(msg)
     }
+  },
+
+  /** 错误态「重新加载」（F-20） */
+  onRetryLoad() {
+    this.setData({ loadError: false, loadErrorText: '' })
+    this.loadList(true)
   },
 
   /** 后端冗余的平均分（登录态里带的 stats.avgRating） */
@@ -101,6 +136,24 @@ Page({
     const g = getApp().globalData || {}
     const stats = (g.userInfo && g.userInfo.stats) || {}
     return Number(stats.avgRating) || 0
+  },
+
+  /**
+   * 分页兜底：后端未返回全量加权分时（旧云端 / 旧 mock），按 50 条/页拉完所有
+   * 「收到的评价」再本地算加权；最多 20 页（1000 条），防止异常数据拖慢页面。
+   */
+  async fetchAllReceived() {
+    const all = []
+    let page = 1
+    for (let i = 0; i < 20; i++) {
+      const r = (await api.user.reviews({ role: 'received', page, size: 50 })) || {}
+      const rows = r.list || []
+      if (!rows.length) break
+      for (const x of rows) all.push(x)
+      if (!r.hasMore) break
+      page += 1
+    }
+    return all
   },
 
   /** 列表项预处理：匿名、时间、标签兜底 */
@@ -118,12 +171,24 @@ Page({
   },
 
   onPullDownRefresh() {
-    this.loadList(true).then(() => wx.stopPullDownRefresh()).catch(() => wx.stopPullDownRefresh())
+    this.loadList(true, true).then(() => wx.stopPullDownRefresh()).catch(() => wx.stopPullDownRefresh())
   },
 
   onReachBottom() {
     if (!this.data.hasMore || this.data.loadingMore || this.data.loading) return
     this.loadList(false)
+  },
+
+  /** ★ R-02：举报这条收到的评价（云端 skill.report 已支持 targetType='review'） */
+  onReportReview(e) {
+    const id = (e.currentTarget && e.currentTarget.dataset && e.currentTarget.dataset.id) || ''
+    if (!id) return
+    const item = (this.data.list || []).find(x => x._id === id) || {}
+    const title = String(item.content || item.skillName || '评价').slice(0, 40)
+    wx.navigateTo({
+      url: `/pages/report/report?targetType=review&targetId=${encodeURIComponent(id)}&targetTitle=${encodeURIComponent(title)}`,
+      fail: () => util.toast('页面打开失败')
+    })
   },
 
   onSwitchRole(e) {

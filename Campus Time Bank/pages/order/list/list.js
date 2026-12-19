@@ -41,7 +41,6 @@ Page({
   },
 
   onLoad() {
-    this.loadCounts()
     this.loadList(true)
   },
 
@@ -49,11 +48,17 @@ Page({
     // tab 页：同步自定义 tabBar 选中态
     const app = getApp()
     app.selectTab(this, 1)
-    app.refreshTabBadge()
-    // onLoad 之后第一次 onShow 不重复请求，之后再进入（如从详情页返回）才静默刷新
+    /*
+     * ★ P-03：待办统计复用 app.refreshTabBadge() 返回的 counts（内部已查 order.counts），
+     *   不再「refreshTabBadge 查一次 + loadCounts 再查一次」；失败时回退单独 loadCounts。
+     */
+    app.refreshTabBadge().then(b => {
+      if (b && b.counts) this.applyCounts(b.counts)
+      else this.loadCounts()
+    }).catch(() => this.loadCounts())
+    // onLoad 之后第一次 onShow 不重复请求；之后返回（如从详情页）静默刷新列表（P-04 不闪骨架）
     if (this._entered) {
-      this.loadCounts()
-      this.loadList(true)
+      this.loadList(true, true)
     }
     this._entered = true
   },
@@ -65,31 +70,41 @@ Page({
   async loadCounts() {
     try {
       const res = await api.order.counts({})
-      const c = Object.assign({ waiting: 0, ongoing: 0, confirming: 0, finished: 0, canceled: 0 }, res || {})
-      this.setData({
-        counts: c,
-        todo: (c.waiting || 0) + (c.confirming || 0)
-      })
+      this.applyCounts(res)
     } catch (e) {
       // 统计失败不影响列表
       this.setData({ counts: { waiting: 0, ongoing: 0, confirming: 0, finished: 0, canceled: 0 }, todo: 0 })
     }
   },
 
+  /** 统一落待办统计（loadCounts / refreshTabBadge 复用） */
+  applyCounts(res) {
+    const c = Object.assign({ waiting: 0, ongoing: 0, confirming: 0, finished: 0, canceled: 0 }, res || {})
+    this.setData({
+      counts: c,
+      todo: (c.waiting || 0) + (c.confirming || 0)
+    })
+  },
+
   async loadList(reset, silent) {
-    if (this._loading) return
-    this._loading = true
+    // ★ loadMore 才看 loading 防重；reset（切 tab / 下拉 / 操作后刷新）一律发新请求，
+    //   用序号丢弃旧响应 —— 以前 `if (this._loading) return` 会把切 tab 的请求吞掉（B15）
+    if (!reset && (this.data.loading || this.data.loadingMore)) return
+    const seq = (this._listSeq = (this._listSeq || 0) + 1)
+    const role = this.data.role
+    const status = this.data.status
     const page = reset ? 1 : this.data.page + 1
     // silent：原地刷新，不闪骨架屏（用于操作成功后的即时刷新）
-    this.setData(reset ? { loading: !silent } : { loadingMore: !silent })
+    this.setData(reset ? { loading: !silent, loadingMore: false } : { loadingMore: !silent })
 
     try {
       const res = await api.order.list({
-        role: this.data.role,
-        status: this.data.status,
+        role,
+        status,
         page,
         size: PAGE_SIZE
       })
+      if (seq !== this._listSeq) return
       const fresh = (res && res.list) || []
       const list = reset ? fresh : this.data.list.concat(fresh)
       this.setData({
@@ -101,10 +116,10 @@ Page({
         loadingMore: false
       })
     } catch (e) {
+      if (seq !== this._listSeq) return
       this.setData({ loading: false, loadingMore: false })
-      util.toast(e.message)
-    } finally {
-      this._loading = false
+      // ★ M-02：静默刷新（onShow / 下拉）失败保留旧列表且不弹错；首次加载/重试（非 silent）才 toast
+      if (!silent) util.toast((e && (e.message || e.errMsg)) || '加载失败，请重试')
     }
   },
 
@@ -115,7 +130,7 @@ Page({
   },
 
   onPullDownRefresh() {
-    Promise.all([this.loadCounts(), this.loadList(true)]).then(() => {
+    Promise.all([this.loadCounts(), this.loadList(true, true)]).then(() => {
       wx.stopPullDownRefresh()
     }).catch(() => wx.stopPullDownRefresh())
   },

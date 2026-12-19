@@ -23,19 +23,30 @@ Page({
     list: [],
     me: null,
     loading: true,
-    switching: false
+    /** 加载失败：错误态 + 重试，不用「暂时还没有人上榜」冒充空榜（B23） */
+    loadError: false,
+    switching: false,
+    // ★ F-08：开关独立受控字段 —— 失败时显式回滚，原生 switch 才会跟着弹回
+    joinChecked: true
   },
 
   onLoad() { this.load() },
 
   onPullDownRefresh() {
-    this.load().then(() => wx.stopPullDownRefresh())
+    this.load().then(() => wx.stopPullDownRefresh()).catch(() => wx.stopPullDownRefresh())
+  },
+
+  /** 错误态「重新加载」 */
+  onRetry() {
+    this.load()
   },
 
   async load() {
-    this.setData({ loading: true })
+    const seq = (this._loadSeq = (this._loadSeq || 0) + 1)
+    this.setData({ loading: true, loadError: false })
     try {
       const res = (await api.user.leaderboard({ limit: 20 })) || {}
+      if (seq !== this._loadSeq) return
       /*
        * ★ 展示文本在这里拼好，不写在 WXML 里。
        *   三元 + 字符串拼接堆在模板里，改一次要看半天；拼在 JS 里还能被测试覆盖。
@@ -49,10 +60,18 @@ Page({
         subText: (it.college ? it.college + ' · ' : '') +
           '服务 ' + (it.serveCount || 0) + ' 次 · 信用分 ' + (it.creditScore || 0)
       }))
-      this.setData({ list: list, me: res.me || null, loading: false })
+      this.setData({
+        list: list,
+        me: res.me || null,
+        joinChecked: !(res.me && res.me.hidden),
+        loading: false,
+        loadError: false
+      })
     } catch (e) {
-      this.setData({ loading: false })
-      util.toast((e && e.message) || '加载失败')
+      if (seq !== this._loadSeq) return
+      // ★ 加载失败 ≠ 榜单为空：保留错误态，给出重试入口（B23）
+      this.setData({ loading: false, loadError: true })
+      util.toast((e && (e.message || e.errMsg)) || '加载失败')
     }
   },
 
@@ -64,22 +83,35 @@ Page({
   async onToggleJoin(e) {
     if (this.data.switching) return
     const on = !!(e.detail && e.detail.value)
-    this.setData({ switching: true })
+    // 先让受控字段跟随用户拨动，失败再明确回滚（否则原生开关视觉停在错误状态）
+    this.setData({ switching: true, joinChecked: on })
     try {
       await api.login.updateProfile({ leaderboardHidden: !on })
       util.toastOk(on ? '已加入榜单' : '已退出榜单')
-      this.setData({ switching: false })
+      this.setData({
+        switching: false,
+        me: Object.assign({}, this.data.me || {}, { hidden: !on })
+      })
       this.load()
     } catch (err) {
-      this.setData({ switching: false })
+      this.setData({ switching: false, joinChecked: !on })
       util.toast((err && err.message) || '设置失败')
     }
   },
 
   goUser(e) {
-    const id = e.currentTarget.dataset.id
-    if (!id) return
-    wx.navigateTo({ url: '/pages/user/home/home?id=' + encodeURIComponent(id) })
+    const ds = (e.currentTarget && e.currentTarget.dataset) || {}
+    // ★ 目标页读的是 openid（不是 id）——以前传 ?id= 所以点进主页也是空档案（B18）
+    const openid = ds.openid || ''
+    if (!openid) {
+      // 兼容尚未返回 openid 的旧接口/旧 mock：自己的行至少能进个人资料页
+      if (ds.me === '1') return wx.navigateTo({ url: '/pages/user/profile/profile' })
+      return util.toast('该同学暂不支持查看主页')
+    }
+    wx.navigateTo({
+      url: '/pages/user/home/home?openid=' + encodeURIComponent(openid),
+      fail: () => util.toast('页面打开失败')
+    })
   },
 
   onShareAppMessage() {

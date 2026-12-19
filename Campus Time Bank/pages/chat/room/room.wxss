@@ -3,6 +3,13 @@
 .room-page {
   display: flex;
   flex-direction: column;
+  /* ★ F-13：固定整页高度并禁止页面滚动，消息区由 flex 精确分配剩余高度；
+     之前只有 min-height:100vh + .msg-scroll flex:1，scroll-view 被内容撑到 1500+px，
+     scroll-into-view 没有滚动空间，输入栏还会被顶到首屏之外。 */
+  height: 100vh;
+  /* ★ 真机反馈：全局 .page 有 min-height:100vh，会顶住内联的「整页高 - 键盘高」，这里必须解除 */
+  min-height: 0;
+  overflow: hidden;
 }
 
 /* ---------------- 导航栏右侧「查看订单」 ---------------- */
@@ -44,6 +51,7 @@
 /* ---------------- 消息区 ---------------- */
 .msg-scroll {
   flex: 1;
+  min-height: 0;
   background: var(--c-bg);
 }
 
@@ -108,6 +116,7 @@
 }
 
 .msg-bottom { height: 24rpx; }
+.msg-bottom--alt { height: 0; }
 
 /* ---------------- 底部输入栏 ---------------- */
 .input-bar {
@@ -120,6 +129,9 @@
   background: var(--c-card);
   border-top: 2rpx solid var(--c-line);
 }
+/* ★ 真机反馈：键盘弹起时输入栏要直接贴住键盘 ——
+   收起时用 safe-area 避开 Home Indicator；弹起时键盘已占底部，不再保留安全区留白，否则输入框和键盘之间会有白条间隔。 */
+.input-bar--kb { padding-bottom: 16rpx; }
 
 .input-bar__plus {
   width: 68rpx;

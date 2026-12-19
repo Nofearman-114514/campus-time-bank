@@ -507,6 +507,40 @@ module.exports = async function (t) {
   await t.call('skill', 'o_sel', 'update', { id: 'sk1', longitude: 999, latitude: 999 })
   t.eq(t.skill().location.coordinates[0], 112.820100, '非法定位被忽略（保留原坐标，不写非法值）')
 
+  /* ---- 上下架（2026-12-19 修复：以前 event.status 被静默忽略） ---- */
+  t.seed()
+  r = await t.call('skill', 'o_sel', 'update', { id: 'sk1', status: 0 })
+  t.eq(r.code, 0, '作者下架自己的技能成功')
+  t.eq(t.skill().status, 0, '★ status=0 真的落库了（不再静默无效）')
+  t.eq(t.skill().title, '吉他入门一对一', '下架不影响其它字段')
+  r = await t.call('skill', 'o_buy', 'list', {})
+  t.eq(ids(r).indexOf('sk1'), -1, '下架后不出现在技能广场')
+  r = await t.call('skill', 'o_sel', 'myList', {})
+  t.eq(ids(r).indexOf('sk1') > -1, true, '下架后在「我的发布」仍可见')
+  r = await t.call('skill', 'o_sel', 'myList', { status: 0 })
+  t.eq(JSON.stringify(ids(r)), '["sk1"]', '我的发布按 status=0 能筛出已下架')
+
+  r = await t.call('skill', 'o_sel', 'update', { id: 'sk1', status: 1 })
+  t.eq(r.code, 0, '重新上架成功')
+  t.eq(t.skill().status, 1, 'status 回到 1')
+  r = await t.call('skill', 'o_buy', 'list', {})
+  t.eq(ids(r).indexOf('sk1') > -1, true, '重新上架后回到广场')
+
+  await badUpdate({ status: 2 }, 400, '上下架不允许设成 2（绕过审核）', /状态/)
+  await badUpdate({ status: 3 }, 400, '上下架不允许设成 3（违规下架只能由管理端/申诉处理）')
+  await badUpdate({ status: 4 }, 400, '上下架不允许设成 4（待审核）')
+  await badUpdate({ status: 'abc' }, 400, 'status 非数字 → 400')
+  t.eq(t.skill().status, 1, '非法 status 被拒后状态不变')
+
+  // 违规下架(3) / 待审核(4) 的技能不能借 update 自己重新上架
+  for (const st of [3, 4]) {
+    t.seed()
+    t.store().skills[0].status = st
+    r = await t.call('skill', 'o_sel', 'update', { id: 'sk1', status: 1 })
+    t.eq(r.code, 409, `当前 status=${st} 时不允许通过 update 改上下架`)
+    t.eq(t.skill().status, st, `status=${st} 保持原值`)
+  }
+
   /* ==================================================================
    * 组 9：remove —— 有进行中订单必须 409
    * ================================================================== */
@@ -862,4 +896,91 @@ module.exports = async function (t) {
 
   t.log('⚠️ skill 仍存在的契约偏差：① 关键词只取前 3 个分词，多余词静默丢弃（属合理设计）；' +
     '② myFavorites 的 total 按收藏记录数统计 —— 若技能已被删除，total 会大于 list 长度（前端按 list 渲染，不受影响）。')
+
+  /* ==================================================================
+   * 组 15：刁钻输入回归（B50 搜索正则转义 / B51 发布幂等 / B52 零宽字符 / B53 分词 / B56 时长上限）
+   * ================================================================== */
+  t.group('组 15 · 刁钻输入：搜索正则转义(B50) / 发布幂等(B51) / 零宽字符(B52) / 分词(B53) / 时长上限(B56)')
+
+  t.seed()
+  t.store().skills.push(mkSkill('s_guitar', { title: '吉他入门 零基础弹唱', desc: '周末一起练琴', tags: ['吉他', '零基础'] }))
+  t.store().skills.push(mkSkill('s_paren', { title: '吉他(零基础)入门', desc: '带括号的标题', tags: [] }))
+
+  // B50：正则元字符按字面处理，不再 500 / 通配
+  r = await t.call('skill', 'o_buy', 'list', { keyword: '吉他(' })
+  t.eq(r.code, 0, '★ 搜「吉他(」不报 500（关键词已转义）')
+  t.eq(r.data.total, 1, '★ 搜「吉他(」按字面只命中标题带 ( 的那 1 条')
+  t.eq(r.data.list[0]._id, 's_paren', '命中的是标题含「吉他(」的技能')
+  for (const kw of ['(', '[', '\\', '*', '?', '+']) {
+    r = await t.call('skill', 'o_buy', 'list', { keyword: kw })
+    t.eq(r.code, 0, `★ 搜「${kw}」不再 500`)
+  }
+  for (const kw of ['.*', '^', '$']) {
+    r = await t.call('skill', 'o_buy', 'list', { keyword: kw })
+    t.eq(r.code, 0, `搜「${kw}」正常返回`)
+    t.eq(r.data.total, 0, `★ 搜「${kw}」按字面匹配 → 0 条（通配符不再命中全部）`)
+  }
+  r = await t.call('skill', 'o_buy', 'list', { keyword: '吉他|摄影' })
+  t.eq(r.code, 0, '搜「吉他|摄影」正常返回')
+  t.eq(r.data.total, 0, '★ 「|」不再是 OR（字面匹配无结果）')
+  r = await t.call('skill', 'o_buy', 'list', { keyword: 'C++' })
+  t.eq(r.code, 0, '搜「C++」不报错')
+  t.eq(r.data.total, 0, '「C++」按字面无匹配')
+
+  // B53：空格分词 AND（最多 3 词）+ 首尾空白 trim
+  r = await t.call('skill', 'o_buy', 'list', { keyword: '吉他 零基础' })
+  t.eq(r.data.total, 2, '★ 多词「吉他 零基础」→ AND 命中 s_guitar 与 s_paren')
+  t.ok(ids(r).indexOf('s_guitar') > -1 && ids(r).indexOf('s_paren') > -1, '多词命中的是两条同时含「吉他」「零基础」的技能')
+  r = await t.call('skill', 'o_buy', 'list', { keyword: '吉他  零基础' })
+  t.eq(r.data.total, 2, '多空格仍按分词 AND')
+  r = await t.call('skill', 'o_buy', 'list', { keyword: '  吉他  ' })
+  t.eq(r.data.total, 3, '首尾空格 trim 后命中 3 条含「吉他」的技能')
+  r = await t.call('skill', 'o_buy', 'list', { keyword: '吉他 零基础 不存在的词' })
+  t.eq(r.data.total, 0, '第三个词不满足 → AND 不命中')
+
+  // B51：发布 clientToken 幂等
+  t.seed()
+  const pubP = { ...LOC, type: 'offer', title: '幂等发布测试', desc: '这是一段足够长的发布幂等测试详情', categoryId: 'c2', price: 2, duration: 60, clientToken: 'sk-tok-1' }
+  let pr1 = await t.call('skill', 'o_buy', 'create', pubP)
+  let pr2 = await t.call('skill', 'o_buy', 'create', pubP)
+  t.eq(pr1.code, 0, '带 clientToken 首次发布成功')
+  t.eq(pr2.code, 0, '同 clientToken 重试仍成功')
+  t.eq(pr2.data.id, pr1.data.id, '★ 重试返回同一技能 id（幂等）')
+  t.eq(pr2.data.duplicate, true, '重试标记 duplicate=true')
+  t.eq(t.store().skills.filter(s => s.title === '幂等发布测试').length, 1, '★ 库里只有 1 条同名技能')
+  t.eq(t.user('o_buy').stats.publishCount, 1, 'publishCount 只 +1')
+  const pr3 = await t.call('skill', 'o_buy', 'create', { ...pubP, clientToken: 'sk-tok-2' })
+  t.ok(pr3.code === 0 && pr3.data.id !== pr1.data.id, '不同 clientToken 正常新建')
+  const pr4 = await t.call('skill', 'o_buy', 'create', { ...pubP, clientToken: '' })
+  t.ok(pr4.code === 0 && pr4.data.id !== pr1.data.id, '不带 clientToken 旧客户端仍可发布（兼容）')
+
+  // B52：零宽字符清洗 / 非空校验
+  t.seed()
+  r = await t.call('skill', 'o_buy', 'create', { ...LOC, title: '\u200B', desc: '正常描述', categoryId: 'c1', price: 1, duration: 60 })
+  t.eq(r.code, 400, '★ 标题只填零宽字符 U+200B → 400「请填写标题」')
+  t.ok(/请填写标题/.test(r.msg), '零宽标题文案正确', r.msg)
+  r = await t.call('skill', 'o_buy', 'create', { ...LOC, title: '正常标题', desc: '\u200B\u200B', categoryId: 'c1', price: 1, duration: 60 })
+  t.eq(r.code, 400, '★ 详情只填零宽字符 → 400「请填写技能详情」')
+  t.ok(/请填写技能详情/.test(r.msg), '零宽详情文案正确', r.msg)
+  r = await t.call('skill', 'o_buy', 'create', { ...LOC, title: '\u200B吉他课\u200B', desc: '正常描述', categoryId: 'c1', price: 1, duration: 60, tags: ['\u200B', '吉他', '\u200B'] })
+  t.eq(r.code, 0, '标题带零宽字符（但含可见文字）仍可发布')
+  const zwSk = t.store().skills.find(s => s._id === r.data.id)
+  t.eq(zwSk.title, '吉他课', '★ 标题首尾零宽字符被清洗后落库')
+  t.eq(JSON.stringify(zwSk.tags), '["吉他"]', '★ 纯零宽标签被清洗丢弃，只留下「吉他」')
+  r = await t.call('skill', 'o_buy', 'create', { ...LOC, title: '零宽连接符', desc: '\u200D', categoryId: 'c1', price: 1, duration: 60 })
+  t.eq(r.code, 400, '★ 详情只填 ZWJ(U+200D) 也视为空 → 400')
+
+  // B56：时长上限 1440 分钟；小数保留旧四舍五入行为
+  t.seed()
+  r = await t.call('skill', 'o_buy', 'create', { ...LOC, title: '超长时长', desc: '正常描述', categoryId: 'c1', price: 1, duration: 99999 })
+  t.eq(r.code, 400, '★ duration=99999 → 400（上限 1440 分钟）')
+  t.ok(/1440/.test(r.msg), '时长上限文案给出 1440', r.msg)
+  r = await t.call('skill', 'o_buy', 'create', { ...LOC, title: '超长时长2', desc: '正常描述', categoryId: 'c1', price: 1, duration: 1441 })
+  t.eq(r.code, 400, 'duration=1441 → 400（上边界+1）')
+  r = await t.call('skill', 'o_buy', 'create', { ...LOC, title: '最大时长', desc: '正常描述', categoryId: 'c1', price: 1, duration: 1440 })
+  t.eq(r.code, 0, 'duration=1440 合法（上边界）')
+  t.eq(t.store().skills.find(s => s._id === r.data.id).duration, 1440, 'duration=1440 落库')
+  r = await t.call('skill', 'o_buy', 'create', { ...LOC, title: '小数时长', desc: '正常描述', categoryId: 'c1', price: 1, duration: 45.6 })
+  t.eq(r.code, 0, 'duration=45.6 仍按旧行为接受')
+  t.eq(t.store().skills.find(s => s._id === r.data.id).duration, 46, 'duration=45.6 四舍五入为 46')
 }

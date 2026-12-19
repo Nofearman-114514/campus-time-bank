@@ -88,11 +88,23 @@ Page({
     this.loadDetail()
   },
 
+  /**
+   * 从编辑 / 评价 / 聊天等子页返回时刷新详情。
+   * ★ 2026-12-19：以前没有 onShow —— 编辑保存返回后标题/价格还是旧值。
+   *   首次 onShow 紧跟 onLoad（onLoad 已拉取），不重复请求。
+   */
+  onShow() {
+    // P-04：从子页返回静默刷新（保留旧内容不闪骨架）；首次 onShow 紧跟 onLoad 不重复
+    if (this._shownOnce) this.loadDetail(true)
+    this._shownOnce = true
+  },
+
   /* ================================================================
    * 数据加载
    * ================================================================ */
-  async loadDetail() {
-    this.setData({ loading: true, loadError: false })
+  async loadDetail(silent) {
+    if (!silent) this.setData({ loading: true, loadError: false })
+    else this.setData({ loadError: false })
     try {
       const res = await api.skill.detail({ id: this.data.id })
       const skill = (res && res.skill) || {}
@@ -140,8 +152,11 @@ Page({
 
       this.loadReviews(authorOpenid || skill.authorId || '')
     } catch (e) {
+      const msg = (e && (e.message || e.errMsg)) || '加载失败，请重试'
+      // ★ P-04 + M-02：静默刷新失败时保留旧详情，不弹 toast、不打成错误态；首次加载/重试失败才提示并进错误态
+      if (silent && this.data.skill && this.data.skill._id) return
+      util.toast(msg)
       this.setData({ loading: false, loadError: true })
-      util.toast(e.message)
     }
   },
 
@@ -235,13 +250,20 @@ Page({
     wx.navigateTo({ url: `/pages/publish/publish?id=${this.data.id}` })
   },
 
-  /** 下架 / 删除（仅本人） */
+  /**
+   * 下架（仅本人）—— 软下架，不是删除。
+   *
+   * ★ 以前这里调 api.skill.remove：文案说「下架」、toast 说「已下架」，
+   *   云端却直接删文档（2026-12-19 排查发现）。现在改为 status=0，
+   *   技能在「我的发布 → 已下架」里还能找回来、可以重新上架；
+   *   真正的删除只保留在「我的发布 → 删除」（不可恢复，二次确认）。
+   */
   async onRemove() {
-    const ok = await util.confirm('下架后同学们将无法在广场看到它，确定下架吗？', '下架技能')
+    const ok = await util.confirm('下架后同学们将无法在广场看到它，可在「我的发布 → 已下架」重新上架，确定下架吗？', '下架技能')
     if (!ok) return
     try {
       util.loading('处理中')
-      await api.skill.remove({ id: this.data.id })
+      await api.skill.update({ id: this.data.id, status: 0 })
       util.hideLoading()
       util.toastOk('已下架')
       getApp().emit('skillChange', { id: this.data.id })

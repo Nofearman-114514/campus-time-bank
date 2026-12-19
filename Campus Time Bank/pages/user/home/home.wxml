@@ -16,7 +16,7 @@
   </view>
 
   <!-- ---------------- 2. 头像压在头图下沿 ---------------- -->
-  <view class="head-avatar">
+  <view wx:if="{{!loadError}}" class="head-avatar">
     <user-avatar
       size="xl"
       ring
@@ -29,6 +29,17 @@
   <!-- ---------------- 3. 骨架屏 ---------------- -->
   <view wx:if="{{loading}}" class="page-body page-body--has-bar">
     <loading-skeleton type="list" count="{{2}}" />
+  </view>
+
+  <!-- 加载失败：明确错误态 + 重试，不用空白档案/空技能冒充「没有数据」（B23） -->
+  <view wx:elif="{{loadError}}" class="page-body page-body--has-bar">
+    <empty
+      icon="😵"
+      text="{{loadErrorText || '加载失败了'}}"
+      desc="网络不太稳定，点一下重新加载"
+      btn="重新加载"
+      bindaction="onRetry"
+    />
   </view>
 
   <!-- ---------------- 4. 主体 ---------------- -->
@@ -107,6 +118,9 @@
           <text class="review-card__time">{{item.timeText}}</text>
         </view>
         <text class="review-card__content ellipsis-3">{{item.content || '该同学没有填写评价内容'}}</text>
+        <view wx:if="{{!isSelf}}" class="review-card__foot">
+          <text class="review-card__report" data-id="{{item._id}}" bindtap="onReportReview">举报</text>
+        </view>
       </view>
     </block>
     <view wx:else class="card card--flat">
@@ -115,10 +129,9 @@
   </view>
 
   <!-- ---------------- 5. 底部固定条 ---------------- -->
-  <view class="footer-bar">
+  <view wx:if="{{!loadError}}" class="footer-bar">
     <block wx:if="{{isSelf}}">
       <text class="footer-bar__self">这是你自己</text>
-      <view class="btn btn--gray btn--sm" bindtap="onReport">举报</view>
     </block>
     <block wx:else>
       <view class="btn btn--gray btn--sm" bindtap="onReport">举报</view>

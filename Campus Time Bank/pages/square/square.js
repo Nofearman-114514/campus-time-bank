@@ -130,7 +130,8 @@ Page({
    * @param {Boolean} reset 是否重置到第 1 页
    */
   async loadList(reset) {
-    if (this.data.loading) return
+    // ★ F-09：只有 loadMore 才防重；reset（筛选切换 / 下拉刷新 / onShow）一律发新请求，序号丢弃旧响应
+    if (!reset && (this.data.loading || this.data.loadingMore)) return
     this._pendingReset = false
     const page = reset ? 1 : this.data.page + 1
     const seq = (this._seq = (this._seq || 0) + 1)   // 请求序号：丢弃过期响应
@@ -154,9 +155,12 @@ Page({
       this.setData({ loadError: true })
       util.toast(e.message)
     } finally {
-      this.setData({ loading: false, loadingMore: false, firstLoaded: true })
-      // 请求期间用户又改了筛选条件 → 用最新条件重刷一次
-      if (this._pendingReset) this.loadList(true)
+      // 旧请求的 finally 不能把新请求的 loading 清掉，也不能按旧条件触发重刷
+      if (seq === this._seq) {
+        this.setData({ loading: false, loadingMore: false, firstLoaded: true })
+        // 请求期间用户又改了筛选条件 → 用最新条件重刷一次
+        if (this._pendingReset) this.loadList(true)
+      }
     }
   },
 
@@ -238,13 +242,21 @@ Page({
 
   /** 轮播点击（有 link 才跳转，站内路径用 navigateTo） */
   onBanner(e) {
-    const link = e.currentTarget.dataset.link || ''
+    const link = String((e.currentTarget && e.currentTarget.dataset && e.currentTarget.dataset.link) || '').trim()
     if (!link) return
-    if (/^\/pages\/square/.test(link)) {
-      wx.switchTab({ url: link })
+    // ★ F-18：tabBar 页必须 switchTab（navigateTo 会静默失败）；其它站内页 navigateTo；外链给复制提示
+    const TAB_PAGES = ['/pages/square/square', '/pages/order/list/list', '/pages/wallet/wallet', '/pages/mine/mine']
+    const pathPart = link.split('?')[0]
+    if (TAB_PAGES.indexOf(pathPart) > -1) {
+      wx.switchTab({ url: pathPart, fail: () => util.toast('页面打开失败，请稍后重试') })
       return
     }
-    wx.navigateTo({ url: link, fail: () => {} })
+    if (/^https?:\/\//i.test(link)) {
+      util.copyText(link, '外部链接已复制，请在浏览器打开')
+      return
+    }
+    if (link.indexOf('/pages/') !== 0) return util.toast('轮播链接无效')
+    wx.navigateTo({ url: link, fail: () => util.toast('页面暂不可用或尚未配置') })
   },
 
   /** 技能卡片 → 详情 */

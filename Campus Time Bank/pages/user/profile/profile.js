@@ -245,8 +245,13 @@ Page({
     try {
       util.loading('绑定中')
       const res = await api.login.bindPhone({ code: detail.code })
-      this.setData({ 'form.phone': (res && res.phone) || '' })
       util.hideLoading()
+      // ★ 云端换取失败时不抛错，而是返回 { phone:'', ok:false, msg }（B09）——
+      //   必须以 ok / phone 为准，不能再无脑提示「绑定成功」。
+      if (!res || !res.ok || !res.phone) {
+        return util.toast((res && res.msg) || '手机号获取失败，请稍后重试')
+      }
+      this.setData({ 'form.phone': res.phone })
       util.toastOk('绑定成功')
     } catch (err) {
       util.hideLoading()
@@ -276,7 +281,7 @@ Page({
     const app = getApp()
     this.setData({ saving: true })
     try {
-      await api.login.updateProfile({
+      const res = await api.login.updateProfile({
         nickName: nickName,
         avatarUrl: form.avatarUrl || '',
         gender: form.gender || 0,
@@ -287,11 +292,30 @@ Page({
         grade: form.grade || '',
         tags: form.tags || []
       })
-      await app.refreshUser()
+      /*
+       * ★ N-03：写接口本身已返回最新 user → 直接回写 globalData，不依赖可能复用了写前在途旧任务的刷新；
+       *   随后再用 fresh 语义强制刷新一次，失败也不把「保存成功」误报成失败（已有返回的 user 兜底）。
+       */
+      const savedUser = (res && res.user) || null
+      if (savedUser) {
+        const g = app.globalData
+        g.userInfo = Object.assign({}, g.userInfo || {}, savedUser)
+        g.openid = savedUser._openid || g.openid
+      }
+      try {
+        await app.refreshUser(true)
+      } catch (e) {
+        // ★ N-03 边界：fresh 失败时把写接口返回的 savedUser 再兜底写回一次，防旧任务/并发刷新覆盖
+        if (savedUser) {
+          const g2 = app.globalData
+          g2.userInfo = Object.assign({}, g2.userInfo || {}, savedUser)
+          g2.openid = savedUser._openid || g2.openid
+        }
+      }
       util.toastOk('保存成功')
       setTimeout(() => wx.navigateBack({ fail: () => {} }), 700)
     } catch (e) {
-      util.toast(e.message)
+      util.toast((e && e.message) || '保存失败，请重试')
     } finally {
       this.setData({ saving: false })
     }

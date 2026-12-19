@@ -18,8 +18,14 @@ const {
 } = require('./shared')
 
 /* ============================ 本地常量 ============================ */
-/** 视为「收入」的流水类型（与 utils/mock.js 的 wallet.logs 过滤规则一致） */
+/** 流水「收入」Tab 的分类口径（与 utils/mock.js 的 wallet.logs 过滤规则一致） */
 const INCOME_TYPES = ['income', 'bonus', 'unfreeze', 'refund']
+/**
+ * ★ 真正「赚到的收入」（B38）：只有服务收入 income 与注册赠送 bonus。
+ *   unfreeze / refund 只是把自己的冻结款原路退回，不是收入 ——
+ *   7 日收支趋势 / income7d 不能把它们算成收入，否则取消一单就凭空多一笔「收入」。
+ */
+const TRUE_INCOME_TYPES = ['income', 'bonus']
 /** 视为「支出」的流水类型 */
 const EXPENSE_TYPES = ['expense', 'settle']
 /** 单次查询/扫描的条数上限（云函数单次最多 1000，取 200 更兼容各版本） */
@@ -102,7 +108,7 @@ async function actionInfo(event, openid) {
   let expense7d = 0
   logs.forEach(l => {
     const amt = Math.abs(Number(l.amount) || 0)
-    if (INCOME_TYPES.indexOf(l.type) > -1) income7d += amt
+    if (TRUE_INCOME_TYPES.indexOf(l.type) > -1) income7d += amt
     else if (EXPENSE_TYPES.indexOf(l.type) > -1) expense7d += amt
   })
 
@@ -158,9 +164,9 @@ async function actionStats(event, openid) {
     const bucket = basket[key]
     if (!bucket) return
     const amt = Math.abs(Number(l.amount) || 0)
-    if (INCOME_TYPES.indexOf(l.type) > -1) bucket.income += amt
+    if (TRUE_INCOME_TYPES.indexOf(l.type) > -1) bucket.income += amt
     else if (EXPENSE_TYPES.indexOf(l.type) > -1) bucket.expense += amt
-    // freeze / unfreeze 只是余额位置的移动，不算收入也不算支出
+    // freeze / unfreeze / refund 只是余额位置的移动或原路退回，不算收入也不算支出
   })
   const trend = days.map(k => ({
     date: dayLabel(k),

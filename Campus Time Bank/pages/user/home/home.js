@@ -14,6 +14,9 @@ Page({
   data: {
     openid: '',
     loading: true,
+    /** 加载失败：显示错误态 + 重试，不拿空白档案/空技能冒充满意结果（B23） */
+    loadError: false,
+    loadErrorText: '',
 
     user: {},
     stats: {},
@@ -33,37 +36,82 @@ Page({
    * ================================================================ */
   onLoad(options) {
     const openid = (options && options.openid) || ''
-    const app = getApp()
-
-    this.setData({
-      openid: openid,
-      isSelf: !!openid && openid === app.globalData.openid
-    })
+    this.setData({ openid: openid })
+    this._syncSelf()
+    this._ensureLogin()
 
     if (!openid) {
-      this.setData({ loading: false })
+      this.setData({ loading: false, loadError: true, loadErrorText: '缺少用户标识，请从用户主页进入' })
       util.toast('缺少用户标识')
       return
     }
     this.load()
   },
 
+  onShow() {
+    // ★ F-17：冷启动直达（分享）时 onLoad 可能早于登录返回；每次显示都按当前 globalData.openid 重算 isSelf，
+    //   并等待在途登录完成后再算一次，避免「自己看自己」被当成他人。
+    this._syncSelf()
+    this._ensureLogin()
+    // P-04：从技能详情/评价返回时静默刷新，保留旧内容不闪骨架
+    if (this._shownOnce) this.load(true)
+    this._shownOnce = true
+  },
+
+  /** 按当前登录 openid 重算 isSelf（目标 openid 来自页面参数，无需依赖 user._openid） */
+  _syncSelf() {
+    const target = this.data.openid || ''
+    const me = (getApp().globalData && getApp().globalData.openid) || ''
+    const isSelf = !!target && target === me
+    if (isSelf !== !!this.data.isSelf) this.setData({ isSelf: isSelf })
+  },
+
+  /** 冷启动时主动复用/发起 app.login()，登录完成后重算 isSelf（仅 onShow 读一次可能仍早于登录） */
+  _ensureLogin() {
+    if (!this.data.openid) return
+    const app = getApp()
+    if ((app.globalData.openid || '') === this.data.openid) return
+    Promise.resolve(app.login()).then(() => this._syncSelf()).catch(() => {})
+  },
+
   onPullDownRefresh() {
-    this.load().then(() => wx.stopPullDownRefresh())
+    this.load(true).then(() => wx.stopPullDownRefresh()).catch(() => wx.stopPullDownRefresh())
+  },
+
+  /** 错误态「重新加载」 */
+  onRetry() {
+    if (!this.data.openid) return util.toast('缺少用户标识，请返回重试')
+    this.load()
   },
 
   /* ================================================================
    * 数据
    * ================================================================ */
-  async load() {
+  async load(silent) {
+    const seq = (this._loadSeq = (this._loadSeq || 0) + 1)
+    if (!silent) this.setData({ loading: true, loadError: false, loadErrorText: '' })
+    else this.setData({ loadError: false })
     try {
       const res = (await api.user.home({ openid: this.data.openid })) || {}
+      if (seq !== this._loadSeq) return
       this.apply(res)
+      this.setData({ loadError: false, loadErrorText: '' })
     } catch (e) {
-      util.toast(e.message)
-      this.setData({ user: {}, skills: [], reviews: [], stats: {} })
+      if (seq !== this._loadSeq) return
+      const msg = (e && (e.message || e.errMsg)) || '加载失败，请重试'
+      if (silent && this.data.user && (this.data.user._openid || this.data.user.nickName)) {
+        // ★ M-02：静默刷新失败保留旧内容，不弹 toast、不把页面打成错误态
+        return
+      }
+      util.toast(msg)
+      // ★ 加载失败 ≠ 这位同学没有技能/评价：清空旧数据并明确进入错误态（B23）
+      this.setData({
+        user: {}, skills: [], reviews: [], stats: {},
+        schoolLine: '', creditLevel: null, goodRate: '暂无', doneCount: 0,
+        loadError: true, loadErrorText: ''
+      })
     } finally {
-      this.setData({ loading: false })
+      if (seq === this._loadSeq) this.setData({ loading: false })
     }
   },
 
@@ -95,8 +143,9 @@ Page({
       creditLevel: credit.getLevel(user.creditScore === undefined ? 100 : user.creditScore),
       goodRate: avg > 0 ? Math.round(avg / 5 * 100) + '%' : '暂无',
       doneCount: (stats.serveCount || 0) + (stats.buyCount || 0),
-      // 登录态可能晚于本页加载，这里用返回的 _openid 兜底判断
-      isSelf: this.data.isSelf || (!!user._openid && user._openid === app.globalData.openid)
+      // 登录态可能晚于本页加载：按当前 globalData.openid 重算；若仍为空，_ensureLogin 完成后会再 _syncSelf
+      isSelf: !!this.data.openid && (this.data.openid === (app.globalData.openid || '') ||
+        (!!user._openid && user._openid === app.globalData.openid))
     })
   },
 
@@ -118,7 +167,15 @@ Page({
       const res = await api.message.openChat({ toId: this.data.openid })
       const chatId = (res && res.chatId) || ''
       if (!chatId) throw new Error('会话创建失败')
-      wx.navigateTo({ url: `/pages/chat/room/room?chatId=${chatId}` })
+      // ★ 带上对方信息：以前只传 chatId，聊天室拿不到 toId/toName/toAvatar，
+      //   顶部标题和对方头像都是空的（B10）
+      const u = this.data.user || {}
+      wx.navigateTo({
+        url: `/pages/chat/room/room?chatId=${chatId}`
+          + `&toId=${encodeURIComponent(this.data.openid || '')}`
+          + `&name=${encodeURIComponent(u.nickName || '')}`
+          + `&avatar=${encodeURIComponent(u.avatarUrl || '')}`
+      })
     } catch (e) {
       util.toast(e.message)
     } finally {
@@ -128,8 +185,23 @@ Page({
 
   /** 举报该用户 */
   onReport() {
+    // ★ 自己不能举报自己（云端也会拒）；按钮已在 WXML 隐藏，这里再挡一次防绕过（B16）
+    if (this.data.isSelf) return util.toast('不能举报自己')
+    if (!this.data.openid) return util.toast('缺少用户标识')
     wx.navigateTo({
       url: `/pages/report/report?targetType=user&targetId=${this.data.openid}`,
+      fail: () => util.toast('页面打开失败')
+    })
+  },
+
+  /** ★ R-02：举报 TA 收到的某条评价（云端 skill.report 已支持 targetType='review'） */
+  onReportReview(e) {
+    const id = (e.currentTarget && e.currentTarget.dataset && e.currentTarget.dataset.id) || ''
+    if (!id) return
+    const item = (this.data.reviews || []).find(x => x._id === id) || {}
+    const title = String(item.content || '评价').slice(0, 40)
+    wx.navigateTo({
+      url: `/pages/report/report?targetType=review&targetId=${encodeURIComponent(id)}&targetTitle=${encodeURIComponent(title)}`,
       fail: () => util.toast('页面打开失败')
     })
   },

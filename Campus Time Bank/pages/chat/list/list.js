@@ -45,6 +45,9 @@ Page({
     loading: false,
     loadingMore: false,
     firstLoaded: false,
+    /* ★ F-20：加载失败错误态（不再伪装成空会话列表） */
+    loadError: false,
+    loadErrorText: '',
 
     /* 消息未读总数（导航栏 / 头部提示用） */
     chatUnread: 0
@@ -103,27 +106,45 @@ Page({
 
   /** 会话列表 */
   async loadList(reset) {
-    if (this.data.loading) return
+    // ★ F-09：只有 loadMore 防重；reset（下拉刷新 / onShow 刷新）一律发新请求，用序号丢弃旧响应
+    if (!reset && (this.data.loading || this.data.loadingMore)) return
+    const seq = (this._listSeq = (this._listSeq || 0) + 1)
     const page = reset ? 1 : this.data.page + 1
     this.setData({ loading: true, loadingMore: !reset && this.data.list.length > 0 })
 
     try {
       const res = await api.message.conversations({ page: page, size: PAGE_SIZE })
+      if (seq !== this._listSeq) return
       const rows = ((res && res.list) || []).map(decorateChat)
       const list = reset ? rows : this.data.list.concat(rows)
       this.setData({
         list: list,
         page: page,
         total: (res && res.total) || list.length,
-        hasMore: !!(res && res.hasMore)
+        hasMore: !!(res && res.hasMore),
+        loadError: false,
+        loadErrorText: ''
       })
     } catch (e) {
-      util.toast(e.message)
+      if (seq !== this._listSeq) return
+      const msg = (e && (e.message || e.errMsg)) || '加载失败，请重试'
+      const hasList = (this.data.list || []).length > 0
+      // ★ F-20：没有旧数据可展示时进入错误态（带重试）；有旧数据时保底只 toast
+      this.setData(hasList ? { loadError: false } : { loadError: true, loadErrorText: msg })
+      util.toast(msg)
     } finally {
-      this.setData({ loading: false, loadingMore: false, firstLoaded: true })
-      const app = getApp()
-      app.refreshTabBadge()
+      if (seq === this._listSeq) {
+        this.setData({ loading: false, loadingMore: false, firstLoaded: true })
+        const app = getApp()
+        app.refreshTabBadge()
+      }
     }
+  },
+
+  /** 错误态「重新加载」（F-20） */
+  onRetry() {
+    this.setData({ loadError: false, loadErrorText: '' })
+    this.loadAll(true)
   },
 
   /** 会话行展示字段兜底：见文件顶部 decorateChat */

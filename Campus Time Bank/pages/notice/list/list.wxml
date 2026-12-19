@@ -16,7 +16,7 @@
     </scroll-view>
 
     <view class="notice-head__readall" bindtap="onReadAll">
-      <text>全部已读</text>
+      <text>{{reading ? '处理中…' : '全部已读'}}</text>
       <view wx:if="{{unread > 0}}" class="unread-dot notice-head__dot">{{unread > 99 ? '99+' : unread}}</view>
     </view>
   </view>

@@ -318,3 +318,42 @@
 
 /* 骨架屏 */
 .log-sk { height: 40rpx; margin: 20rpx 0; border-radius: 8rpx; }
+
+/* B38：支出分类分布（已完成订单） */
+.chart-card__sub {
+  font-size: var(--fs-mini);
+  color: var(--c-t4);
+}
+.cat-list { margin-top: 20rpx; }
+.cat-row {
+  display: flex;
+  align-items: center;
+  gap: 16rpx;
+  padding: 12rpx 0;
+}
+.cat-row__name {
+  width: 150rpx;
+  flex-shrink: 0;
+  font-size: var(--fs-cap);
+  color: var(--c-t2);
+}
+.cat-row__track {
+  flex: 1;
+  height: 16rpx;
+  border-radius: var(--r-full);
+  background: var(--c-bg);
+  overflow: hidden;
+}
+.cat-row__fill {
+  height: 100%;
+  border-radius: var(--r-full);
+  background: linear-gradient(90deg, var(--c-accent), var(--c-warn));
+}
+.cat-row__val {
+  width: 100rpx;
+  flex-shrink: 0;
+  text-align: right;
+  font-size: var(--fs-cap);
+  color: var(--c-t1);
+  font-weight: 600;
+}

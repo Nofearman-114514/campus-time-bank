@@ -5,12 +5,23 @@
 
   <view class="page-body">
 
-    <!-- 1. 骨架屏 -->
-    <block wx:if="{{!firstLoaded}}">
+    <!-- 1. 骨架屏（首次加载；或错误态/空列表点重试时，避免先闪一下空态） -->
+    <block wx:if="{{!firstLoaded || (loading && !list.length)}}">
       <loading-skeleton type="skill" count="{{3}}" />
     </block>
 
-    <!-- 2. 有数据 -->
+    <!-- 2. 加载失败：错误态 + 重试（B23/B45；优先于「空态」，不再伪装成还没有收藏） -->
+    <block wx:elif="{{loadError}}">
+      <empty
+        icon="😵"
+        text="收藏加载失败"
+        desc="网络不太稳定，点一下重新加载"
+        btn="重新加载"
+        bindaction="onRetry"
+      />
+    </block>
+
+    <!-- 3. 有数据 -->
     <block wx:elif="{{list.length}}">
       <view class="count-bar">共收藏 {{total}} 个技能</view>
 
@@ -36,7 +47,7 @@
       </view>
     </block>
 
-    <!-- 3. 空态 -->
+    <!-- 4. 空态 -->
     <block wx:else>
       <empty
         icon="⭐"

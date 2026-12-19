@@ -46,7 +46,8 @@ Page({
     try {
       const res = (await api.admin.anomalies({ days: this.data.days })) || {}
       const list = (res.list || []).map(it => Object.assign({}, it, {
-        avatarText: (it.nickName || '?').slice(0, 1),
+        // ★ F-06：Array.from 取完整首字符，避免 emoji 昵称被截成半个代理对
+        avatarText: (Array.from(it.nickName || '?')[0]) || '?',
         shortId: (it.openid || '').slice(-6)
       }))
       this.setData({ list: list, scanned: Number(res.scanned || 0), loading: false })

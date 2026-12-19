@@ -45,7 +45,7 @@
   </view>
 
   <!-- 加载中骨架 -->
-  <view wx:elif="{{!firstLoaded}}" class="page-body">
+  <view wx:elif="{{loading && !list.length}}" class="page-body">
     <view wx:for="{{[1,2,3,4]}}" wx:key="*this" class="card conv-sk">
       <view class="sk conv-sk__avatar"></view>
       <view class="flex-1">
@@ -54,6 +54,16 @@
       </view>
     </view>
   </view>
+
+  <!-- 加载失败（F-20）：不再伪装成空列表，给重试入口 -->
+  <empty
+    wx:elif="{{loadError}}"
+    icon="😵"
+    text="消息加载失败"
+    desc="{{loadErrorText || '网络不太稳定，点一下重新加载'}}"
+    btn="重新加载"
+    bindaction="onRetry"
+  />
 
   <!-- 空态 -->
   <empty

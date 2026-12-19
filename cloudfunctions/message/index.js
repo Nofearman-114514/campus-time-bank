@@ -19,7 +19,7 @@ const {
   db, _, C,
   wrap, bizError, assert,
   now, parsePage, paginateQuery,
-  requireUser, getUser, checkText, SEC_SCENE
+  requireUser, getUser, checkText, SEC_SCENE, cleanText
 } = require('./shared')
 
 /** 单次 get 上限：云函数内 db.get() 默认最多返回 100 条，超出需 skip 分页 */
@@ -250,7 +250,8 @@ async function send(event) {
   assertMember(chat, me._openid)
 
   const type = event.type || 'text'
-  const content = event.content == null ? '' : String(event.content)
+  // ★ B52：清洗零宽字符后再判空，避免一条“看不见的消息”通过校验
+  const content = cleanText(event.content == null ? '' : event.content)
   assert(content.trim(), '消息内容不能为空', 400)
   assert(content.length <= 1000, '消息内容不能超过 1000 字', 400)
   // 类型必须是 §3.9 定义的枚举：否则 'video' 之类会原样落库并写进 lastMsgType

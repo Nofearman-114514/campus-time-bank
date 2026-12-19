@@ -54,6 +54,8 @@ Page({
 
     /* 近 7 天柱图 */
     trend: [],
+    /* 支出分类分布（已完成订单，后端 byCategory；B38 前端补渲染） */
+    byCategory: [],
 
     /* 明细 */
     tabs: constants.WALLET_LOG_TABS,
@@ -109,11 +111,20 @@ Page({
     }
   },
 
-  /** 信用分入口：优先用全局用户态，没有再拉一次 */
+  /**
+   * 信用分入口：★ 每次都强制刷新用户态（B27）
+   * 以前直接用 globalData.userInfo 缓存 —— 刚完成订单/被审核加分后进入钱包，
+   * 这里显示的还是旧信用分。refreshUser() 会强制 login(true) 并回写 globalData。
+   */
   async syncCreditFromUser() {
     const app = getApp()
-    let user = app.globalData.userInfo
-    if (!user || !user.creditScore) {
+    let user = null
+    try {
+      user = await app.refreshUser()
+    } catch (e) {
+      user = app.globalData.userInfo || null
+    }
+    if (!user) {
       try {
         const res = await api.login.login({})
         user = (res && res.user) || null
@@ -121,7 +132,8 @@ Page({
         user = null
       }
     }
-    const score = (user && Number(user.creditScore)) || credit.BASE_SCORE
+    const raw = user && user.creditScore
+    const score = raw === undefined || raw === null || isNaN(Number(raw)) ? credit.BASE_SCORE : Number(raw)
     const level = credit.getLevel(score)
     this.setData({
       creditScore: score,
@@ -151,25 +163,41 @@ Page({
           expenseH: Math.max(4, Math.round(expense / max * 100))
         }
       })
-      this.setData({ trend: trend })
+      // B38：后端已返回 byCategory（本人作为买家的已完成订单支出分类），此前前端完全没渲染
+      const rawCat = Array.isArray(res.byCategory) ? res.byCategory : []
+      let catMax = 1
+      rawCat.forEach(c => { catMax = Math.max(catMax, Number(c.value) || 0) })
+      const byCategory = rawCat.map(c => {
+        const value = Number(c.value) || 0
+        return {
+          name: c.name || '其他',
+          value: value,
+          width: Math.max(6, Math.round(value / catMax * 100))
+        }
+      })
+      this.setData({ trend: trend, byCategory: byCategory })
     } catch (e) {
-      this.setData({ trend: [] })
+      this.setData({ trend: [], byCategory: [] })
       util.toast(e.message)
     }
   },
 
   /** 明细列表 */
   async loadLogs(reset) {
-    if (this.data.loading) return
+    // ★ B15：loadMore 才防重；切 Tab 一律发新请求，用序号丢弃旧响应
+    if (!reset && (this.data.loading || this.data.loadingMore)) return
+    const seq = (this._logSeq = (this._logSeq || 0) + 1)
     const page = reset ? 1 : this.data.page + 1
+    const type = this.data.activeTab
     this.setData({ loading: true, loadingMore: !reset && this.data.list.length > 0 })
 
     try {
       const res = await api.wallet.logs({
         page: page,
         size: PAGE_SIZE,
-        type: this.data.activeTab
+        type: type
       })
+      if (seq !== this._logSeq) return
       const rows = ((res && res.list) || []).map(decorateLog)
       const list = reset ? rows : this.data.list.concat(rows)
       this.setData({
@@ -179,9 +207,10 @@ Page({
         hasMore: !!(res && res.hasMore)
       })
     } catch (e) {
+      if (seq !== this._logSeq) return
       util.toast(e.message)
     } finally {
-      this.setData({ loading: false, loadingMore: false, firstLoaded: true })
+      if (seq === this._logSeq) this.setData({ loading: false, loadingMore: false, firstLoaded: true })
     }
   },
 
@@ -203,7 +232,8 @@ Page({
   /** 流水关联订单 → 订单详情 */
   goOrder(e) {
     const id = e.currentTarget.dataset.id
-    if (!id) return
+    // B17：无关联订单的流水（注册赠送 / 平台调整等）不能点了毫无反应，给出明确反馈
+    if (!id) return util.toast('该条流水没有关联订单，仅作记录')
     wx.navigateTo({ url: '/pages/order/detail/detail?orderId=' + id })
   },
 

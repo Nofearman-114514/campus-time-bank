@@ -67,13 +67,28 @@ Page({
     this.loadLogs(true)
   },
 
+  onShow() {
+    // 首次 onShow 紧跟 onLoad 不重复；从订单/钱包返回后刷新分数与明细（B27）
+    if (this._shownOnce) {
+      this.loadScore()
+      this.loadLogs(true)
+    }
+    this._shownOnce = true
+  },
+
   /* ================================================================
    * 顶部卡片：分数 / 等级 / 进度
    * ================================================================ */
   async loadScore() {
     const app = getApp()
-    let user = app.globalData.userInfo
-    if (!user || !user.creditScore) {
+    // ★ B27：信用分会随订单完成/审核变动，不能只读 globalData 旧缓存；强制刷新用户态
+    let user = null
+    try {
+      user = await app.refreshUser()
+    } catch (e) {
+      user = app.globalData.userInfo || null
+    }
+    if (!user) {
       try {
         const res = await api.login.login({})
         user = (res && res.user) || null
@@ -82,7 +97,8 @@ Page({
         // 拿不到用户信息时用初始分兜底，不阻断页面
       }
     }
-    const score = credit.clampScore((user && user.creditScore) || credit.BASE_SCORE)
+    const raw = user && user.creditScore
+    const score = credit.clampScore(raw === undefined || raw === null || isNaN(Number(raw)) ? credit.BASE_SCORE : Number(raw))
     this.applyScore(score)
   },
 
@@ -115,12 +131,15 @@ Page({
    * 变动明细
    * ================================================================ */
   async loadLogs(reset) {
-    if (this.data.loading) return
+    // ★ F-09：只有 loadMore 防重；reset（下拉刷新/onShow 刷新）一律发新请求，用序号丢弃旧响应
+    if (!reset && (this.data.loading || this.data.loadingMore)) return
+    const seq = (this._logsSeq = (this._logsSeq || 0) + 1)
     const page = reset ? 1 : this.data.page + 1
     this.setData({ loading: true, loadingMore: !reset && this.data.list.length > 0 })
 
     try {
       const res = await api.user.creditLogs({ page: page, size: PAGE_SIZE })
+      if (seq !== this._logsSeq) return
       const rows = ((res && res.list) || []).map(decorateCreditLog)
       const list = reset ? rows : this.data.list.concat(rows)
       this.setData({
@@ -130,9 +149,10 @@ Page({
         hasMore: !!(res && res.hasMore)
       })
     } catch (e) {
-      util.toast(e.message)
+      if (seq !== this._logsSeq) return
+      util.toast((e && (e.message || e.errMsg)) || '加载失败，请重试')
     } finally {
-      this.setData({ loading: false, loadingMore: false, firstLoaded: true })
+      if (seq === this._logsSeq) this.setData({ loading: false, loadingMore: false, firstLoaded: true })
     }
   },
 
@@ -144,7 +164,8 @@ Page({
   /** 明细关联订单 → 订单详情 */
   goOrder(e) {
     const id = e.currentTarget.dataset.id
-    if (!id) return
+    // B17：无关联订单的信用分记录（如注册/评价/审核加分）点整行时给出反馈，不静默
+    if (!id) return util.toast('该条信用分记录没有关联订单，仅作记录')
     wx.navigateTo({ url: '/pages/order/detail/detail?orderId=' + id })
   },
 

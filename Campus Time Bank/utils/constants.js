@@ -142,6 +142,9 @@ const NOTICE_TYPE = {
   order: { text: '订单动态', icon: '📦', color: 'var(--c-primary)' },
   audit: { text: '认证审核', icon: '🛡️', color: 'var(--c-info)' },
   credit: { text: '信用变动', icon: '📊', color: 'var(--c-accent)' },
+  // ★ B42：申诉结果通知 type='appeal'（admin.handleAppeal 发出），必须有独立分类，
+  //   否则通知页没有对应筛选 tab，会被当成系统消息/筛不到
+  appeal: { text: '申诉结果', icon: '📩', color: 'var(--c-info)' },
   report: { text: '举报结果', icon: '🚨', color: 'var(--c-danger)' },
   system: { text: '系统消息', icon: '📢', color: 'var(--c-t2)' }
 }

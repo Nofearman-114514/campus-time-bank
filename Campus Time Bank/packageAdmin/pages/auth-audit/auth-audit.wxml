@@ -41,7 +41,11 @@
         <view class="flex-1">
           <view class="row gap-s">
             <text class="arow__title ellipsis">{{item.nickName}}</text>
-            <text class="tag tag--info">待审核</text>
+            <!-- 按每条实际 authStatus 显示，不再硬编码「待审核」（B32） -->
+            <text wx:if="{{item.authStatus === 1}}" class="tag tag--info">待审核</text>
+            <text wx:elif="{{item.authStatus === 2}}" class="tag tag--success">已通过</text>
+            <text wx:elif="{{item.authStatus === 3}}" class="tag tag--danger">已驳回</text>
+            <text wx:else class="tag tag--info">{{tab === '2' ? '已通过' : (tab === '3' ? '已驳回' : '待审核')}}</text>
           </view>
           <view class="arow__meta">{{item.realName}} · 学号 {{item.studentNo}}</view>
           <view class="arow__meta">{{item.campusText}}</view>

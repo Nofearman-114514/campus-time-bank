@@ -47,6 +47,8 @@ Page({
     firstLoaded: false,
     loading: false,
     loadingMore: false,
+    /** 加载失败：显示错误态 + 重试，而不是空态（B23/B45） */
+    loadError: false,
 
     /* 我的接单：各状态数量 */
     orderCounts: { waiting: 0, ongoing: 0, confirming: 0, finished: 0 },
@@ -82,12 +84,23 @@ Page({
     this.loadAll()
   },
 
+  /**
+   * 从详情 / 编辑 / 发布页返回时刷新列表。
+   * ★ 2026-12-19：以前没有 onShow —— 在详情页下架或编辑保存后返回，
+   *   列表仍显示旧状态（看起来像「下架没生效」）。首次 onShow 紧跟 onLoad，
+   *   不重复拉取；之后每次返回都静默刷新（含上下架、删除、编辑后的状态）。
+   */
+  onShow() {
+    if (this._shownOnce) this.loadAll()
+    this._shownOnce = true
+  },
+
   onPullDownRefresh() {
     this.loadAll().then(() => wx.stopPullDownRefresh())
   },
 
   onReachBottom() {
-    if (!this.data.hasMore || this.data.loading) return
+    if (!this.data.hasMore || this.data.loading || this.data.loadingMore || this.data.loadError) return
     this.loadList(false)
   },
 
@@ -104,7 +117,8 @@ Page({
   /** 我的接单：顶部统计 */
   async loadCounts() {
     try {
-      const res = (await api.order.counts({})) || {}
+      // ★ 只统计「我接的单」（seller）；不传 role 会把买家订单也数进来（B14）
+      const res = (await api.order.counts({ role: 'seller' })) || {}
       this.setData({
         orderCounts: {
           waiting: res.waiting || 0,
@@ -139,14 +153,23 @@ Page({
   },
 
   async loadList(reset) {
-    if (this.data.loading) return
+    // ★ B15：loadMore 才防重；切状态/类型/Mode 一律发新请求，用序号丢弃旧响应
+    if (!reset && (this.data.loading || this.data.loadingMore || !this.data.hasMore || this.data.loadError)) return
+    const seq = (this._listSeq = (this._listSeq || 0) + 1)
     const page = reset ? 1 : this.data.page + 1
+    const mode = this.data.mode
 
-    this.setData({ loading: true, loadingMore: !reset && this.data.list.length > 0 })
+    // reset 时先清掉错误态；切筛选/重试会走骨架屏（loading && !list.length）
+    this.setData({
+      loading: true,
+      loadingMore: !reset && this.data.list.length > 0,
+      loadError: false
+    })
 
     try {
       const res = (await this.fetch(page)) || {}
-      const rows = this.data.mode === 'publish'
+      if (seq !== this._listSeq) return
+      const rows = mode === 'publish'
         ? this.decorate(res.list || [])
         : (res.list || [])
       const list = reset ? rows : this.data.list.concat(rows)
@@ -155,14 +178,22 @@ Page({
         list: list,
         page: page,
         total: typeof res.total === 'number' ? res.total : list.length,
-        hasMore: !!res.hasMore
+        hasMore: !!res.hasMore,
+        loadError: false
       })
     } catch (e) {
+      if (seq !== this._listSeq) return
       util.toast(e.message)
-      if (reset) this.setData({ list: [], hasMore: false })
+      // ★ B23/B45：加载失败不能只清空列表然后走空态（会误显示成「还没有发布/接到单」）
+      if (reset) this.setData({ list: [], total: 0, hasMore: false, loadError: true })
     } finally {
-      this.setData({ loading: false, loadingMore: false, firstLoaded: true })
+      if (seq === this._listSeq) this.setData({ loading: false, loadingMore: false, firstLoaded: true })
     }
+  },
+
+  /** 错误态按钮：重新加载当前列表（接单模式连同统计一起刷新） */
+  onRetry() {
+    this.loadAll()
   },
 
   /** 给技能补上状态文案与操作按钮（setData 前兜底） */
@@ -265,6 +296,9 @@ Page({
     const item = (e.detail && e.detail.item) || {}
     const orderId = item._id
     if (!orderId || !action) return
+    // ★ F-15：与 order/list 一致的 _acting 入口锁，连点/重复触发只发一次请求
+    if (this._acting) return
+    this._acting = true
 
     try {
       switch (action) {
@@ -304,7 +338,13 @@ Page({
           const res = await api.message.openChat({ toId: toId, orderId: orderId })
           const chatId = (res && res.chatId) || ''
           if (!chatId) throw new Error('会话创建失败')
-          wx.navigateTo({ url: `/pages/chat/room/room?chatId=${chatId}` })
+          // ★ 带上对方昵称/头像，避免聊天室顶部与头像空白（B10）
+          const cp = item.counterpart || {}
+          wx.navigateTo({
+            url: `/pages/chat/room/room?chatId=${chatId}&toId=${encodeURIComponent(toId)}`
+              + `&name=${encodeURIComponent(cp.nickName || '')}`
+              + `&avatar=${encodeURIComponent(cp.avatarUrl || '')}`
+          })
           return
         }
 
@@ -319,6 +359,8 @@ Page({
       this.loadAll()
     } catch (err) {
       util.toast(err.message)
+    } finally {
+      this._acting = false
     }
   },
 

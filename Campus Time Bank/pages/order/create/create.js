@@ -27,10 +27,34 @@ function defaultExpect() {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:00`
 }
 
+/** 'YYYY-MM-DD HH:mm' → 本地毫秒时间戳；非标准格式返回 null（B57 期望时间防过去） */
+function expectTimeMs(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/.exec(String(s == null ? '' : s).trim())
+  if (!m) return null
+  const t = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5])).getTime()
+  return isNaN(t) ? null : t
+}
+
+/** 今天（本地）'YYYY-MM-DD'：日期选择器最小可选日（B57） */
+function todayText() {
+  const d = new Date()
+  const pad = n => (n < 10 ? '0' + n : '' + n)
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
 Page({
   data: {
     skillId: '',
     loading: true,
+    /* ★ F-11：技能加载失败错误态（不再显示「可提交 + 金额 0」的假表单） */
+    loadError: false,
+    loadErrorText: '',
+    /**
+     * 求助帖（skill.type === 'need'）的方向与提供帖相反：
+     * 发布者（作者）是买家/出币方；当前用户是帮忙者/服务者/收款方。
+     * 页面文案与校验都据此切换（2026-12-19 B06）。
+     */
+    isNeed: false,
     skill: {},
     author: {},
 
@@ -51,6 +75,7 @@ Page({
     creditBlocked: false,
 
     /* 表单 */
+    minDate: '',
     expectDate: '',
     expectTime: '',
     expectTimeText: '',
@@ -70,16 +95,23 @@ Page({
     const app = getApp()
     const cfg = app.globalData.config || {}
     const user = app.globalData.userInfo || {}
-    const creditScore = user.creditScore === undefined ? 100 : user.creditScore
+    const creditScore = user.creditScore === undefined ? 100 : Number(user.creditScore)
     // ★ 用 `=== undefined` 而不是 `|| 60`：管理员可以把门槛设为 0（=关闭门槛），
   //   0 是合法值，用 || 会被顶成 60，造成「后端放行、前端拦住」。
-  const minCredit = cfg.minCreditToOrder === undefined ? 60 : cfg.minCreditToOrder
+  const minCredit = cfg.minCreditToOrder === undefined ? 60 : Number(cfg.minCreditToOrder)
     const def = defaultExpect()
+    /*
+     * B43 下单幂等键：同一次下单尝试（含网络超时后重试）复用同一个 clientToken。
+     * 云端若已用该 token 建过单，会直接返回同一订单，不会重复冻结/重复下单。
+     */
+    this._clientToken = 'ct_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10)
+    this._submitting = false
 
     this.setData({
       skillId,
-      coins: user.coins || 0,
-      frozenCoins: user.frozenCoins || 0,
+      minDate: todayText(),
+      coins: user.coins === undefined ? 0 : Number(user.coins),
+      frozenCoins: user.frozenCoins === undefined ? 0 : Number(user.frozenCoins),
       creditScore,
       minCredit,
       creditBlocked: creditScore < minCredit,
@@ -89,38 +121,96 @@ Page({
     })
     this.loadSkill()
     this.refreshBalance()
+    // B27：登录态/信用分可能是旧缓存，强制刷新一次（异步，不阻塞首屏）
+    this.refreshUserState()
+  },
+
+  onShow() {
+    // 从其它页面返回时刷新信用分/门槛（首次紧跟 onLoad，不重复）
+    if (this._shownOnce) {
+      this.refreshUserState()
+      this.refreshBalance()
+    }
+    this._shownOnce = true
+  },
+
+  /** ★ B27：信用分与下单门槛以服务端最新用户态为准，不能只读 globalData 旧缓存 */
+  async refreshUserState() {
+    const app = getApp()
+    let user = null
+    try {
+      user = await app.refreshUser()
+    } catch (e) {
+      user = app.globalData.userInfo || null
+    }
+    if (!user) return
+    const cfg = app.globalData.config || {}
+    const creditScore = user.creditScore === undefined ? 100 : Number(user.creditScore)
+    const minCredit = cfg.minCreditToOrder === undefined ? 60 : Number(cfg.minCreditToOrder)
+    this.setData({
+      creditScore: creditScore,
+      minCredit: minCredit,
+      creditBlocked: this.data.isNeed ? false : creditScore < minCredit
+    })
   },
 
   /* ================================================================
    * 数据
    * ================================================================ */
   async loadSkill() {
+    this.setData({ loading: true, loadError: false, loadErrorText: '' })
     try {
       const res = await api.skill.detail({ id: this.data.skillId })
       const skill = (res && res.skill) || {}
+      const isNeed = skill.type === 'need'
+      const creditScore = Number(this.data.creditScore)
+      const minCredit = Number(this.data.minCredit)
       this.setData({
         skill,
         author: (res && res.author) || {},
+        isNeed,
         coverIcon: COVER_ICON[skill.categoryName] || '✨',
         durationText: DURATION_TEXT[skill.duration] || (skill.duration ? `${skill.duration} 分钟` : '未填写'),
         amount: Number(skill.price) || 0,
-        loading: false
+        // 求助帖的出币方是发布者，当前用户（帮忙者）不受下单信用分门槛限制
+        creditBlocked: isNeed ? false : (isNaN(creditScore) ? 0 : creditScore) < (isNaN(minCredit) ? 0 : minCredit),
+        loading: false,
+        loadError: false,
+        loadErrorText: ''
       })
       this.recalc()
     } catch (e) {
-      this.setData({ loading: false })
-      util.toast(e.message)
+      // ★ F-11：进入错误态 + 重试；不再只把 loading 关掉让用户面对金额 0 的表单
+      const msg = (e && (e.message || e.errMsg)) || '技能信息加载失败，请重试'
+      this.setData({ loading: false, loadError: true, loadErrorText: msg, skill: {}, amount: 0 })
+      util.toast(msg)
     }
+  },
+
+  /** 错误态「重新加载」（F-11） */
+  onRetryLoad() {
+    this.loadSkill()
+    this.refreshBalance()
   },
 
   /** 余额以钱包为准（可能刚有订单结算） */
   async refreshBalance() {
     try {
-      const res = await api.wallet.info({})
+      const res = (await api.wallet.info({})) || {}
       const user = getApp().globalData.userInfo || {}
+      /*
+       * ★ B40：余额 0 是合法值 —— 不能用 `res.coins || user.coins` 兜底，
+       *   否则钱包刚扣到 0 时页面会拿旧的 globalData 余额显示「充足」。
+       *   只有接口没返回该字段（undefined/null）时才回退到登录态缓存。
+       */
+      const pick = (v, fallback) => {
+        if (v === undefined || v === null) return fallback === undefined || fallback === null ? 0 : Number(fallback) || 0
+        const n = Number(v)
+        return isNaN(n) ? 0 : n
+      }
       this.setData({
-        coins: (res && res.coins) || user.coins || 0,
-        frozenCoins: (res && res.frozenCoins) || user.frozenCoins || 0
+        coins: pick(res.coins, user.coins),
+        frozenCoins: pick(res.frozenCoins, user.frozenCoins)
       })
       this.recalc()
     } catch (e) {
@@ -133,6 +223,11 @@ Page({
   recalc() {
     const coins = Number(this.data.coins) || 0
     const amount = Number(this.data.amount) || 0
+    // 求助帖：当前用户是服务者/收款方，不检查自己的余额是否够付
+    if (this.data.isNeed) {
+      this.setData({ balanceAfter: coins, enough: true, shortfall: 0 })
+      return
+    }
     const after = coins - amount
     this.setData({
       balanceAfter: after,
@@ -166,56 +261,84 @@ Page({
    * 提交
    * ================================================================ */
   async onSubmit() {
-    if (this.data.submitting) return
-    if (this.data.creditBlocked) {
-      const go = await util.confirm(
-        `信用分低于 ${this.data.minCredit} 分时暂时不能下单，可通过按时完成服务与收到好评提升信用分。`,
-        '暂时不能下单'
-      )
-      if (go) util.navTo('/pages/credit/detail/detail')
-      return
+    // ★ F-11：技能信息没加载好（加载中 / 加载失败）绝不提交 —— 否则确认框显示冻结 0 枚，实际按服务端价格扣款
+    if (this.data.loading || this.data.loadError || !this.data.skill || !this.data.skill._id) {
+      return util.toast(this.data.loadError ? '技能信息加载失败，请先重新加载' : '技能信息加载中，请稍候')
     }
-    if (!this.data.enough) {
-      return util.toast(`时间币不足，还差 ${this.data.shortfall} 枚`)
-    }
-
-    const ok = await util.confirm(
-      `确认下单吗？将冻结 ${this.data.amount} 枚时间币，服务完成并由你确认后才会结算给服务者。`,
-      '下单确认'
-    )
-    if (!ok) return
-
-    this.setData({ submitting: true })
-    util.loading('提交中')
+    // ★ B43：防重入口提前到 confirm 之前，并覆盖 600ms 跳转窗口 ——
+    //   以前 submitting 在 confirm 之后才置 true、finally 又在跳转前复位，
+    //   连点/慢网可能在跳转前再次提交成功，产生重复订单。
+    if (this.data.submitting || this._submitting) return
+    this._submitting = true
+    let navigated = false
+    const isNeed = !!this.data.isNeed
     try {
-      const res = await api.order.create({
-        skillId: this.data.skillId,
-        remark: util.trimAll(this.data.remark),
-        expectTime: this.data.expectTimeText,
-        contact: util.trimAll(this.data.contact)
-      })
-      util.hideLoading()
-      util.toastOk('下单成功')
+      // ★ B57：期望时间若为标准格式，不能早于当前（允许 1 分钟时钟误差）；自由文本不拦
+      const expectMs = expectTimeMs(this.data.expectTimeText)
+      if (expectMs !== null && expectMs < Date.now() - 60000) {
+        return util.toast('期望时间不能早于当前时间，请重新选择')
+      }
+      if (!isNeed && this.data.creditBlocked) {
+        const go = await util.confirm(
+          `信用分低于 ${this.data.minCredit} 分时暂时不能下单，可通过按时完成服务与收到好评提升信用分。`,
+          '暂时不能下单'
+        )
+        if (go) util.navTo('/pages/credit/detail/detail')
+        return
+      }
+      if (!isNeed && !this.data.enough) {
+        return util.toast(`时间币不足，还差 ${this.data.shortfall} 枚`)
+      }
 
-      const app = getApp()
-      app.emit('orderChange')
-      app.refreshTabBadge()
-      // 订阅消息授权：失败静默，不阻断主流程
-      app.requestSubscribe(['ORDER_CREATE']).catch(() => {})
+      const ok = await util.confirm(
+        isNeed
+          ? `确认接下这份求助吗？求助者将冻结 ${this.data.amount} 枚时间币；你完成服务、对方确认后，${this.data.amount} 枚将结算给你。`
+          : `确认下单吗？将冻结 ${this.data.amount} 枚时间币，服务完成并由你确认后才会结算给服务者。`,
+        isNeed ? '接单确认' : '下单确认'
+      )
+      if (!ok) return
 
-      const orderId = (res && res.orderId) || ''
-      setTimeout(() => {
-        if (orderId) {
-          wx.redirectTo({ url: `/pages/order/detail/detail?orderId=${orderId}` })
-        } else {
-          wx.navigateBack()
-        }
-      }, 600)
-    } catch (e) {
-      util.hideLoading()
-      util.toast(e.message)
+      this.setData({ submitting: true })
+      util.loading('提交中')
+      try {
+        const res = await api.order.create({
+          skillId: this.data.skillId,
+          remark: util.trimAll(this.data.remark),
+          expectTime: this.data.expectTimeText,
+          contact: util.trimAll(this.data.contact),
+          // B43：同一次提交尝试的幂等键；服务端按 buyerId + clientToken 去重
+          clientToken: this._clientToken
+        })
+        util.hideLoading()
+        util.toastOk(isNeed ? '接单成功' : '下单成功')
+
+        const app = getApp()
+        app.emit('orderChange')
+        app.refreshTabBadge()
+        // 订阅消息授权：失败静默，不阻断主流程
+        // （求助单是新订单的「服务者」，订阅模板 ORDER_CREATE 是发给服务者的，不适合这里）
+        if (!isNeed) app.requestSubscribe(['ORDER_CREATE']).catch(() => {})
+
+        const orderId = (res && res.orderId) || ''
+        // 成功：保持锁定直到跳转，不在 finally 里提前解禁（B43）
+        navigated = true
+        setTimeout(() => {
+          if (orderId) {
+            wx.redirectTo({ url: `/pages/order/detail/detail?orderId=${orderId}` })
+          } else {
+            wx.navigateBack()
+          }
+        }, 600)
+      } catch (e) {
+        util.hideLoading()
+        util.toast(e.message)
+      }
     } finally {
-      this.setData({ submitting: false })
+      // 只有未成功（取消确认 / 校验拦截 / 请求失败）才释放锁；成功后等页面跳转
+      if (!navigated) {
+        this._submitting = false
+        this.setData({ submitting: false })
+      }
     }
   }
 })

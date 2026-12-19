@@ -5,13 +5,32 @@
 /* ============================ 时间格式化 ============================ */
 function pad(n) { return n < 10 ? '0' + n : '' + n }
 
-/** Date | number | string → Date */
+/**
+ * Date | number | string → Date
+ *
+ * ★ 云函数返回的 Date 经 JSON 序列化后是**带时区的 ISO 串**：
+ *     "2026-12-19T14:40:58.781Z"（UTC，北京时间是 22:40）
+ *   带 Z / ±HH:MM 的字符串必须交给 Date 按 UTC 解析；
+ *   以前把 T 换空格、剥掉 .000Z 再按本地时间解析，相当于把 UTC 当北京时间，
+ *   全站时间会少 8 小时（2026-12-19 实测：22:40 的单显示成 14:40）。
+ *   只有**不带时区**的本地时间串才走 iOS 兼容的 `/` 替换兜底。
+ */
 function toDate(v) {
   if (!v) return null
   if (v instanceof Date) return v
   if (typeof v === 'number') return new Date(v)
-  // 兼容 iOS 不识别 "2025-06-01 12:00:00"
-  return new Date(String(v).replace(/-/g, '/').replace(/T/, ' ').replace(/\..+/, ''))
+  let s = String(v).trim()
+  if (!s) return null
+  // 纯数字时间戳：10 位按秒、13 位按毫秒
+  if (/^\d{10}$/.test(s)) return new Date(Number(s) * 1000)
+  if (/^\d{13}$/.test(s)) return new Date(Number(s))
+  // ① 带时区的 ISO 8601（Z 或 +08:00 / -0500）→ 必须保留时区信息
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
+    // 个别环境不认空格分隔，统一成 T；Z 统一大写
+    return new Date(s.replace(' ', 'T').replace(/z$/i, 'Z'))
+  }
+  // ② 不带时区的本地时间串：兼容 iOS 不识别 "2025-06-01 12:00:00"
+  return new Date(s.replace(/-/g, '/').replace(/T/, ' ').replace(/\.\d+$/, ''))
 }
 
 /** 2025-06-01 */
@@ -26,7 +45,8 @@ function formatTime(v, withSecond) {
   const d = toDate(v)
   if (!d || isNaN(d.getTime())) return ''
   const base = `${formatDate(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-  return withSecond ? `${base}:${pad(d.getSeconds())}` : base
+  // ★ M-01：withSecond 必须是布尔 true 才带秒；以前传非空字符串（如 'MM-DD HH:mm'）也会被当 true，误显示秒
+  return withSecond === true ? `${base}:${pad(d.getSeconds())}` : base
 }
 
 /** 06-01 12:30 */
@@ -148,24 +168,40 @@ function prompt(title, placeholder, value) {
 /** 底部动作菜单 → Promise<index|null> */
 function actionSheet(itemList, itemColor) {
   return new Promise(resolve => {
-    wx.showActionSheet({
+    const opt = {
       itemList,
-      itemColor,
       success: res => resolve(res.tapIndex),
-      fail: () => resolve(null)
-    })
+      fail: err => {
+        // ★ 别再把错误吞了：之前 fail: () => resolve(null) 掩盖了
+        //   「itemColor: undefined 被严格校验 fail」这条报错（2026-12-19 实锤）
+        console.warn('[actionSheet] fail:', (err && err.errMsg) || err)
+        resolve(null)
+      }
+    }
+    // ★ 只有真传了 itemColor 才带这个字段 —— 传 undefined 会被参数校验拒绝：
+    //   showActionSheet:fail parameter error: parameter.itemColor should be String instead of Undefined
+    if (itemColor) opt.itemColor = itemColor
+    wx.showActionSheet(opt)
   })
 }
 
 /* ============================ 函数工具 ============================ */
 function debounce(fn, wait) {
   let timer = null
-  return function () {
+  function debounced() {
     const args = arguments
     const ctx = this
     if (timer) clearTimeout(timer)
     timer = setTimeout(() => { timer = null; fn.apply(ctx, args) }, wait || 300)
   }
+  // ★ F-16：提供 cancel，页面 onUnload 时可清掉待触发定时器，避免已卸载页面继续请求/setData
+  debounced.cancel = function () {
+    if (timer) {
+      clearTimeout(timer)
+      timer = null
+    }
+  }
+  return debounced
 }
 function throttle(fn, wait) {
   let last = 0
@@ -186,8 +222,19 @@ function isPhone(v) { return /^1[3-9]\d{9}$/.test(String(v || '')) }
 function isStudentNo(v) { return /^[A-Za-z0-9]{4,20}$/.test(String(v || '')) }
 /** 时间币金额：1~999 的整数 */
 function isValidCoin(v) { return /^\d+$/.test(String(v)) && +v >= 1 && +v <= 999 }
-/** 去除首尾空白与连续空格 */
-function trimAll(v) { return String(v == null ? '' : v).trim().replace(/\s+/g, ' ') }
+/**
+ * 清洗不可见格式字符（B52）：零宽空格 U+200B、U+200C、U+2060、U+FEFF。
+ * U+200D（ZWJ）用于组合 emoji（如 👨‍👩‍👧），正文保留；只有整串只剩 ZWJ/空白时才一并清掉，
+ * 避免「只输入零宽字符」绕过非空校验。云端 `_shared.cleanText` 用同一口径。
+ */
+function cleanInvisible(v) {
+  let s = String(v == null ? '' : v).replace(/[\u200B\u200C\u2060\uFEFF]/g, '')
+  if (!s.replace(/\u200D/g, '').trim()) s = s.replace(/\u200D/g, '')
+  return s
+}
+
+/** 去除首尾空白与连续空格（同时清洗零宽字符；普通空白一律 trim） */
+function trimAll(v) { return cleanInvisible(v).trim().replace(/\s+/g, ' ') }
 
 /* ============================ 云存储上传 ============================ */
 /**
@@ -323,7 +370,7 @@ module.exports = {
   pad, toDate, formatDate, formatTime, formatShort, formatClock, fromNow, chatTime, countdown,
   toast, toastOk, loading, hideLoading, confirm, prompt, actionSheet,
   debounce, throttle, sleep, deepClone,
-  isPhone, isStudentNo, isValidCoin, trimAll,
+  isPhone, isStudentNo, isValidCoin, trimAll, cleanInvisible,
   uploadFile, chooseImage, getTempFileURL,
   getLocation, chooseLocation, distance, distanceText,
   navTo, redirectTo, navBack, switchTab,
