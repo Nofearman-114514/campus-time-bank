@@ -43,7 +43,7 @@
           <block wx:else>
             <text class="banner__icon">{{index % 3 === 0 ? '🤝' : (index % 3 === 1 ? '🪙' : '🎓')}}</text>
             <view class="banner__text">
-              <text class="banner__title">{{item.title || '校园时间银行'}}</text>
+              <text class="banner__title">{{item.title || '校内时间积分平台'}}</text>
               <text class="banner__sub">1 次服务 = 若干时间币</text>
             </view>
           </block>

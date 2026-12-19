@@ -105,7 +105,7 @@ def draw_banner(idx, stops, kicker, lines, big_char, title_size=68):
     base = overlay(base, bar)
     d = ImageDraw.Draw(base)
     f_s = ImageFont.truetype(F_REG, 30)
-    d.text((72, y + 40), '校园时间银行 · 用技能换时间币', font=f_s, fill=(255, 255, 255, 230))
+    d.text((72, y + 40), '校内时间积分平台 · 用技能换时间币', font=f_s, fill=(255, 255, 255, 230))
 
     out = os.path.join(OUT, f'banner-{idx}.png')
     base.convert('RGB').save(out, 'PNG', optimize=True)
