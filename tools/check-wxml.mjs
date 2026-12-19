@@ -82,6 +82,15 @@ export function checkTags(src) {
     i = j + 1
   }
 
+  // ★ wx:else / wx:elif 不能和 wx:for 写在同一个元素上
+  //   （2026-12-19 实锤：appeal / anomaly / appeals 三处都栽了 —— 开发者工具
+  //    报 "Bad attr wx:else ... wx:if not found"，而当时门禁没管这条）
+  src.split('\n').forEach((line, idx) => {
+    if (/<[a-zA-Z][\w-]*\b[^>]*\bwx:(else|elif)\b[^>]*\bwx:for\b/.test(line) ||
+        /<[a-zA-Z][\w-]*\b[^>]*\bwx:for\b[^>]*\bwx:(else|elif)\b/.test(line)) {
+      errs.push('第 ' + (idx + 1) + ' 行：wx:else/wx:elif 不能和 wx:for 写在同一元素上（应外层套 <block wx:else>）')
+    }
+  })
   stack.forEach(s => errs.push('第 ' + s.line + ' 行的 <' + s.name + '> 没有闭合'))
   return errs
 }

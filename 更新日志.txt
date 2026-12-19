@@ -409,6 +409,13 @@ v0.6.3
 
   · 修了两处小问题：`tools/check-interactions.mjs` 的 api 表面解析（先只解出 1 个命名空间、
     误报 `account.login` 不存在；改成按声明切段后 8 个全部解出）；轮播图生成脚本的 GBK 控制台编码。
+  · **修复 WXML 编译错误**：`wx:else` 与 `wx:for` 写在同一个元素上，开发者工具报
+    `Bad attr wx:else ... wx:if not found`。全项目扫出 3 处并修好：
+    `pages/appeal/appeal.wxml`、`packageAdmin/pages/anomaly/anomaly.wxml`、
+    `packageAdmin/pages/appeals/appeals.wxml` —— 改成外层 `<block wx:else>`、`wx:for` 留在内层 view。
+
+  · `tools/check-wxml.mjs` 补了一条规则：`wx:else` / `wx:elif` 与 `wx:for` 同元素 → 直接报错
+    （这个坑之前门禁没管，编译时才炸）。
 
 ---
 

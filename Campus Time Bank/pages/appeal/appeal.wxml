@@ -46,15 +46,17 @@
     <view class="sec-title"><text class="sec-title__text">我的申诉</text></view>
     <view wx:if="{{loading}}" class="ap-empty">加载中…</view>
     <view wx:elif="{{!list.length}}" class="ap-empty">还没有提交过申诉</view>
-    <view wx:else class="ap-item" wx:for="{{list}}" wx:key="_id">
-      <view class="ap-item__head">
-        <text class="ap-item__type">{{item.typeText}}</text>
-        <text class="tag tag--{{item.statusTone}}">{{item.statusText}}</text>
+    <block wx:else>
+      <view class="ap-item" wx:for="{{list}}" wx:key="_id">
+        <view class="ap-item__head">
+          <text class="ap-item__type">{{item.typeText}}</text>
+          <text class="tag tag--{{item.statusTone}}">{{item.statusText}}</text>
+        </view>
+        <text class="ap-item__reason">{{item.reason}}</text>
+        <text class="ap-item__time">{{item.timeText}}</text>
+        <view wx:if="{{item.handleRemark}}" class="ap-item__reply">管理员：{{item.handleRemark}}</view>
       </view>
-      <text class="ap-item__reason">{{item.reason}}</text>
-      <text class="ap-item__time">{{item.timeText}}</text>
-      <view wx:if="{{item.handleRemark}}" class="ap-item__reply">管理员：{{item.handleRemark}}</view>
-    </view>
+    </block>
   </view>
 
 </view>

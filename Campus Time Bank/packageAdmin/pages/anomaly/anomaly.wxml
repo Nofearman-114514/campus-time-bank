@@ -20,29 +20,34 @@
   <view wx:if="{{loading}}" class="an-empty">分析中…</view>
   <view wx:elif="{{!list.length}}" class="an-empty">这个区间没有可疑账户</view>
 
-  <view wx:else class="card an-item" wx:for="{{list}}" wx:key="openid">
-    <view class="an-item__head">
-      <view class="an-avatar">{{item.avatarText}}</view>
-      <view class="an-item__who">
-        <text class="an-item__name">{{item.nickName}}</text>
-        <text class="an-item__id">尾号 {{item.shortId}} · 信用分 {{item.creditScore}}</text>
+  <block wx:else>
+
+      <view class="card an-item" wx:for="{{list}}" wx:key="openid">
+      <view class="an-item__head">
+        <view class="an-avatar">{{item.avatarText}}</view>
+        <view class="an-item__who">
+          <text class="an-item__name">{{item.nickName}}</text>
+          <text class="an-item__id">尾号 {{item.shortId}} · 信用分 {{item.creditScore}}</text>
+        </view>
       </view>
-    </view>
 
-    <view class="an-stats">
-      <view class="an-stat"><text class="an-stat__num">{{item.total}}</text><text class="an-stat__k">收入币</text></view>
-      <view class="an-stat"><text class="an-stat__num">{{item.count}}</text><text class="an-stat__k">单数</text></view>
-      <view class="an-stat"><text class="an-stat__num">{{item.buyerCount}}</text><text class="an-stat__k">买家数</text></view>
-      <view class="an-stat"><text class="an-stat__num an-stat__num--warn">{{item.top2Ratio}}%</text><text class="an-stat__k">前2人占比</text></view>
-    </view>
+      <view class="an-stats">
+        <view class="an-stat"><text class="an-stat__num">{{item.total}}</text><text class="an-stat__k">收入币</text></view>
+        <view class="an-stat"><text class="an-stat__num">{{item.count}}</text><text class="an-stat__k">单数</text></view>
+        <view class="an-stat"><text class="an-stat__num">{{item.buyerCount}}</text><text class="an-stat__k">买家数</text></view>
+        <view class="an-stat"><text class="an-stat__num an-stat__num--warn">{{item.top2Ratio}}%</text><text class="an-stat__k">前2人占比</text></view>
+      </view>
 
-    <view class="an-signals">
-      <text class="tag tag--warn an-signal" wx:for="{{item.signals}}" wx:key="*this">{{item}}</text>
-    </view>
+      <view class="an-signals">
+        <text class="tag tag--warn an-signal" wx:for="{{item.signals}}" wx:key="*this">{{item}}</text>
+      </view>
 
-    <view class="an-actions">
-      <view class="btn btn--sm btn--gray" data-id="{{item.openid}}" bindtap="goUser">查看该用户</view>
-    </view>
-  </view>
+      <view class="an-actions">
+        <view class="btn btn--sm btn--gray" data-id="{{item.openid}}" bindtap="goUser">查看该用户</view>
+      </view>
+  
+      </view>
+
+  </block>
 
 </view>
