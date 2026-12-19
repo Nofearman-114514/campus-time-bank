@@ -303,9 +303,9 @@ const SEED_CONFIG = {
 
 /** §3.12 首页轮播，3 条（文案对齐 utils/mock.js 的 banners） */
 const SEED_BANNERS = [
-  { _id: 'b1', image: '', title: '广职院技能互助：山上山下都能约到帮手', link: '', sort: 1, status: 1, createTime: daysAgo(30) },
-  { _id: 'b2', image: '', title: '时间币不可充值、不可提现，只能靠帮助他人获得', link: '', sort: 2, status: 1, createTime: daysAgo(30) },
-  { _id: 'b3', image: '', title: '完成校园认证解锁全部功能；约在饭堂、图书馆等公共场所更安心', link: '/pages/auth/campus/campus', sort: 3, status: 1, createTime: daysAgo(30) }
+  { _id: 'b1', image: '/images/banner-1.png', title: '广职院技能互助：山上山下都能约到帮手', link: '', sort: 1, status: 1, createTime: daysAgo(30) },
+  { _id: 'b2', image: '/images/banner-2.png', title: '时间币不可充值、不可提现，只能靠帮助他人获得', link: '', sort: 2, status: 1, createTime: daysAgo(30) },
+  { _id: 'b3', image: '/images/banner-3.png', title: '完成校园认证解锁全部功能；约在饭堂、图书馆等公共场所更安心', link: '/pages/auth/campus/campus', sort: 3, status: 1, createTime: daysAgo(30) }
 ]
 
 /**

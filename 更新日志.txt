@@ -397,6 +397,18 @@ v0.6.3
 
   · `更新日志.txt` 加了一条说明：早期条目提到的 `AGENTS.md` 与 `大肥鱼随笔.txt`
     已于 2026-11-18 移出仓库，条目保留原文以存记录。
+  · 新增首页轮播图 3 张（`Campus Time Bank/images/banner-1.png` ~ `banner-3.png`，1372×480）：
+    内容是**代码绘制**的（渐变 + 几何 + 文字，零外部素材、无版权问题），
+    配色对齐 `styles/theme.wxss` 的三套渐变；`utils/mock.js` 与 `cloudfunctions/initdb/index.js`
+    的 banners 种子已填上 `image` 路径（之前空的，轮播走 emoji 兜底）。
+
+  · 新增 `tools/check-interactions.mjs`：**页面交互静态审计** —— 查跳转目标是否存在、
+    有没有把 tabBar 页当普通页 navigateTo、`data-*` 与 `dataset` 是否对得上、
+    `api.*` 方法是否存在、`wx.*` 是否在白名单。跑法：`node tools/check-interactions.mjs`
+    （`npm run test:interact`）。
+
+  · 修了两处小问题：`tools/check-interactions.mjs` 的 api 表面解析（先只解出 1 个命名空间、
+    误报 `account.login` 不存在；改成按声明切段后 8 个全部解出）；轮播图生成脚本的 GBK 控制台编码。
 
 ---
 
