@@ -37,6 +37,7 @@ Page({
     total: 0,
     hasMore: false,
     loading: true,
+    loadError: '',
     loadingMore: false
   },
 
@@ -81,7 +82,7 @@ Page({
     const seq = (this._listSeq = (this._listSeq || 0) + 1)
     const page = reset ? 1 : this.data.page + 1
     const status = this.data.status
-    this.setData(reset ? { loading: true, loadingMore: false } : { loadingMore: true })
+    this.setData(reset ? { loading: true, loadingMore: false, loadError: '' } : { loadingMore: true })
 
     try {
       const params = { page, size: PAGE_SIZE }
@@ -96,15 +97,23 @@ Page({
         page,
         total: Number(res.total || list.length),
         hasMore: !!res.hasMore,
+        loadError: '',
         loading: false,
         loadingMore: false
       })
       this.resolveReporters(fresh)
     } catch (e) {
       if (seq !== this._listSeq) return
-      this.setData({ loading: false, loadingMore: false })
-      util.toast(e.message)
+      const msg = (e && (e.message || e.errMsg)) || '加载失败，请重试'
+      // ★ B7：首次/切换筛选失败 → 错误态 + 重试（清空旧列表，避免失败后残留旧数据/假空态）；加载更多失败保留列表并 toast
+      if (reset) this.setData({ loading: false, loadingMore: false, list: [], total: 0, hasMore: false, loadError: msg })
+      else { this.setData({ loading: false, loadingMore: false }); util.toast(msg) }
     }
+  },
+
+  /** ★ B7：列表加载失败后的「重新加载」 */
+  onRetry() {
+    this.loadList(true)
   },
 
   decorate(r) {

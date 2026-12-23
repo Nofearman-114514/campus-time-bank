@@ -91,6 +91,14 @@ Page({
     this.syncAuth()
   },
 
+  onUnload() {
+    // ★ M2：清理保存成功后延时返回定时器，提前返回不会再多退一层
+    if (this._navTimer) {
+      clearTimeout(this._navTimer)
+      this._navTimer = null
+    }
+  },
+
   /** 用全局用户信息回填表单 */
   fillFromGlobal() {
     const app = getApp()
@@ -285,7 +293,7 @@ Page({
         nickName: nickName,
         avatarUrl: form.avatarUrl || '',
         gender: form.gender || 0,
-        bio: util.trimAll(form.bio),
+        bio: util.trimMultiline(form.bio),
         campus: util.trimAll(form.campus),
         college: util.trimAll(form.college),
         major: util.trimAll(form.major),
@@ -313,7 +321,12 @@ Page({
         }
       }
       util.toastOk('保存成功')
-      setTimeout(() => wx.navigateBack({ fail: () => {} }), 700)
+      // ★ M2：定时器存实例 + onUnload 清理 + 回调校验仍在本页
+      this._navTimer = setTimeout(() => {
+        this._navTimer = null
+        if (getCurrentPages().pop() !== this) return
+        wx.navigateBack({ delta: 1, fail: () => {} })
+      }, 700)
     } catch (e) {
       util.toast((e && e.message) || '保存失败，请重试')
     } finally {

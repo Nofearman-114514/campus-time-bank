@@ -124,6 +124,8 @@ Page({
     if (!util.trimAll(kw)) {
       // 作废可能仍在途的旧请求，避免它回来把旧结果写进已清空的搜索态
       this._seq = (this._seq || 0) + 1
+      // ★ L3：清空输入时取消防抖，避免 400ms 后又发一次空搜索
+      if (this._debouncedSearch && this._debouncedSearch.cancel) this._debouncedSearch.cancel()
       // 清空后回到「历史 + 热门」态
       this.setData({
         keyword: kw,
@@ -133,8 +135,8 @@ Page({
         page: 1,
         total: 0,
         hasMore: true,
-        loadError: false,
-        inputFocus: false
+        loadError: false
+        // ★ L3：删到空白时不再强制 inputFocus:false（以前会把键盘收起，想继续输入还得再点一下）
       })
       return
     }
@@ -161,12 +163,15 @@ Page({
   onConfirm(e) {
     const kw = (e.detail && e.detail.value) || this.data.keyword
     this.setData({ keyword: kw, inputFocus: false })
+    // ★ L3：立刻搜索前取消防抖，避免 400ms 后同一关键词再发一次
+    if (this._debouncedSearch && this._debouncedSearch.cancel) this._debouncedSearch.cancel()
     this.doSearch()
   },
 
   /** 清空输入框 */
   onClear() {
     this._seq = (this._seq || 0) + 1
+    if (this._debouncedSearch && this._debouncedSearch.cancel) this._debouncedSearch.cancel()
     this.setData({
       keyword: '',
       searched: false,
@@ -185,34 +190,72 @@ Page({
     const kw = e.currentTarget.dataset.kw || ''
     if (!kw) return
     this.setData({ keyword: kw, inputFocus: false })
+    // ★ L3：点标签立即搜索前取消防抖，避免刚输入的关键词在 400ms 后再发一次
+    if (this._debouncedSearch && this._debouncedSearch.cancel) this._debouncedSearch.cancel()
     this.doSearch()
   },
 
   /* ================================================================
    * 结果
    * ================================================================ */
+  /** 按 Unicode 码点做小写展开并记录对应原串下标：个别字符小写后长度会变，不能直接用 indexOf 下标切原串。 */
+  _lowerMap(s) {
+    let lower = ''
+    const map = []
+    let o = 0
+    for (const ch of s) {
+      const lc = ch.toLowerCase()
+      for (let j = 0; j < lc.length; j++) {
+        map.push(o)
+        lower += lc[j]
+      }
+      o += ch.length
+    }
+    map.push(s.length)
+    return { lower: lower, map: map }
+  },
+
+  /** 小写命中区间 [lStart, lEnd) → 原串区间；若只命中展开字符的一部分，则扩到完整原字符 */
+  _origRange(map, lStart, lEnd, s) {
+    let start = map[lStart]
+    let end = map[lEnd]
+    if (start === undefined) start = s.length
+    if (end === undefined) end = s.length
+    if (end <= start && start < s.length) {
+      const cp = s.codePointAt(start)
+      end = start + (cp > 0xFFFF ? 2 : 1)
+    }
+    return [start, end]
+  },
+
   /**
    * 关键词切片：把命中词单独成片，交给 wxml 用不同样式渲染。
    * 纯文本切片 + wxml 逐片包 <text>，不使用 rich-text，天然免疫 HTML 注入。
+   * ★ L1：统一用 _lowerMap / _origRange 做「小写下标 → 原串下标」映射，保证切片边界正确且拼接后等于原文。
    */
   _slice(text, kw) {
     const s = String(text == null ? '' : text)
     const k = String(kw == null ? '' : kw)
     if (!k) return [{ t: s, hit: false }]
-    const lower = s.toLowerCase()
     const kl = k.toLowerCase()
+    if (!kl) return [{ t: s, hit: false }]
+    const lm = this._lowerMap(s)
+    const lower = lm.lower
+    const map = lm.map
     const out = []
     let i = 0
-    while (i < s.length) {
+    let tailStart = 0
+    while (i < lower.length) {
       const idx = lower.indexOf(kl, i)
-      if (idx < 0) {
-        out.push({ t: s.slice(i), hit: false })
-        break
-      }
-      if (idx > i) out.push({ t: s.slice(i, idx), hit: false })
-      out.push({ t: s.slice(idx, idx + k.length), hit: true })
-      i = idx + k.length
+      if (idx < 0) break
+      const range = this._origRange(map, idx, idx + kl.length, s)
+      if (range[0] < tailStart) range[0] = tailStart
+      if (range[0] > tailStart) out.push({ t: s.slice(tailStart, range[0]), hit: false })
+      if (range[1] > range[0]) out.push({ t: s.slice(range[0], range[1]), hit: true })
+      tailStart = Math.max(tailStart, range[1])
+      i = idx + kl.length
     }
+    if (tailStart < s.length) out.push({ t: s.slice(tailStart), hit: false })
     return out.filter(p => p.t !== '')
   },
 
@@ -228,10 +271,14 @@ Page({
   /** 截取关键词前后文，避免详情整段太长 */
   _clip(text, kw, radius) {
     const s = String(text == null ? '' : text).replace(/\s+/g, ' ')
-    const idx = s.toLowerCase().indexOf(String(kw).toLowerCase())
+    const k = String(kw == null ? '' : kw)
+    if (!k) return s.slice(0, radius * 2)
+    const lm = this._lowerMap(s)
+    const idx = lm.lower.indexOf(k.toLowerCase())
     if (idx < 0) return s.slice(0, radius * 2)
-    const start = Math.max(0, idx - radius)
-    const end = Math.min(s.length, idx + String(kw).length + radius)
+    const range = this._origRange(lm.map, idx, idx + k.length, s)
+    const start = Math.max(0, range[0] - radius)
+    const end = Math.min(s.length, range[1] + radius)
     return (start > 0 ? '…' : '') + s.slice(start, end) + (end < s.length ? '…' : '')
   },
 
@@ -281,6 +328,16 @@ Page({
     const id = item._id || (e.currentTarget && e.currentTarget.dataset && e.currentTarget.dataset.id) || ''
     if (!id) return
     wx.navigateTo({ url: `/pages/skill/detail/detail?id=${id}` })
+  },
+
+  /** ★ H3：搜索结果作者栏 → 作者主页 */
+  onAuthor(e) {
+    const openid = (e.detail && e.detail.openid) || ''
+    if (!openid) return
+    wx.navigateTo({
+      url: `/pages/user/home/home?openid=${encodeURIComponent(openid)}`,
+      fail: () => util.toast('页面打开失败，请稍后重试')
+    })
   },
 
   /** 空态 / 失败态的按钮 */

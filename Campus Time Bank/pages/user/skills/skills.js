@@ -261,6 +261,8 @@ Page({
     try {
       await api.skill.update({ id: id, status: next })
       util.toastOk(next === 1 ? '已上架' : '已下架')
+      // ★ B8：通知广场刷新（下架/重新上架后，切回缓存的广场不再显示旧状态）
+      getApp().emit('skillChange', { id: id, status: next })
       this.resetAndLoad()
     } catch (err) {
       util.toast(err.message)
@@ -276,6 +278,8 @@ Page({
     try {
       await api.skill.remove({ id: id })
       util.toastOk('已删除')
+      // ★ B8：通知广场刷新（删除后切回广场不再残留已删除技能）
+      getApp().emit('skillChange', { id: id, removed: true })
       this.resetAndLoad()
     } catch (err) {
       util.toast(err.message)
@@ -332,21 +336,18 @@ Page({
           util.toastOk('已取消')
           break
 
-        case 'chat': {
-          const toId = item.counterpartId || (item.role === 'buyer' ? item.sellerId : item.buyerId)
-          if (!toId) return util.toast('无法定位对方')
-          const res = await api.message.openChat({ toId: toId, orderId: orderId })
-          const chatId = (res && res.chatId) || ''
-          if (!chatId) throw new Error('会话创建失败')
-          // ★ 带上对方昵称/头像，避免聊天室顶部与头像空白（B10）
-          const cp = item.counterpart || {}
-          wx.navigateTo({
-            url: `/pages/chat/room/room?chatId=${chatId}&toId=${encodeURIComponent(toId)}`
-              + `&name=${encodeURIComponent(cp.nickName || '')}`
-              + `&avatar=${encodeURIComponent(cp.avatarUrl || '')}`
-          })
+        case 'chat':
+          await this._openOrderChat(item)
           return
-        }
+
+        // ★ M3：「催一下」带预填提醒文案进聊天（不自动发送）；「再约一次」本页是「我接的单」（卖家），也带预填文案去聊
+        case 'urge':
+          await this._openOrderChat(item, '方便的时候麻烦确认一下完成呀，谢谢～')
+          return
+
+        case 'rebook':
+          await this._openOrderChat(item, '下次还想约你，方便再约一次吗～')
+          return
 
         case 'review':
           wx.navigateTo({ url: `/pages/review/create/create?orderId=${orderId}` })
@@ -362,6 +363,25 @@ Page({
     } finally {
       this._acting = false
     }
+  },
+
+  /** ★ M3：打开订单对应聊天；draft 可选（预填输入框文案，由用户确认后发送） */
+  async _openOrderChat(item, draft) {
+    const orderId = item._id
+    const toId = item.counterpartId || (item.role === 'buyer' ? item.sellerId : item.buyerId)
+    if (!toId) return util.toast('无法定位对方')
+    const res = await api.message.openChat({ toId: toId, orderId: orderId })
+    const chatId = (res && res.chatId) || ''
+    if (!chatId) throw new Error('会话创建失败')
+    // ★ 带上对方昵称/头像，避免聊天室顶部与头像空白（B10）；orderId 也带上便于查看订单
+    const cp = item.counterpart || {}
+    wx.navigateTo({
+      url: `/pages/chat/room/room?chatId=${chatId}&toId=${encodeURIComponent(toId)}`
+        + `&name=${encodeURIComponent(cp.nickName || '')}`
+        + `&avatar=${encodeURIComponent(cp.avatarUrl || '')}`
+        + `&orderId=${encodeURIComponent(orderId || '')}`
+        + (draft ? `&draft=${encodeURIComponent(draft)}` : '')
+    })
   },
 
   /* ================================================================

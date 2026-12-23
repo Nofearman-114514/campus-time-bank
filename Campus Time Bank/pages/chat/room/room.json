@@ -1,7 +1,8 @@
 {
   "usingComponents": {
     "nav-bar": "/components/nav-bar/index",
-    "user-avatar": "/components/user-avatar/index"
+    "user-avatar": "/components/user-avatar/index",
+    "empty": "/components/empty/index"
   },
   "navigationStyle": "custom",
   "navigationBarTitleText": "聊天",

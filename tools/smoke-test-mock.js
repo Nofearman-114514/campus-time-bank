@@ -35,13 +35,8 @@ const ME = 'openid_demo_me'
 function findOrder(status, role) {
   return S.orders.find(o => o.status === status && (role === 'buyer' ? o.buyerId === ME : o.sellerId === ME))
 }
-function findAnyOrder(pred) { return S.orders.find(pred) }
-
 /** 一个我可以下单的技能（不是我自己发布的） */
 const buyableSkill = S.skills.find(s => s.authorId !== ME && s.status === 1)
-/** 一个我发布的、没有进行中订单的技能（可以删除） */
-const removableSkill = S.skills.find(s => s.authorId === ME &&
-  !S.orders.some(o => o.skillId === s._id && ['waiting', 'ongoing', 'confirming'].includes(o.status)))
 const chat = S.chats[0]
 const notice = S.notices.find(n => n._openid === ME)
 const report = S.reports.find(r => r.status === 0)

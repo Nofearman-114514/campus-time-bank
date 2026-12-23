@@ -58,7 +58,8 @@
   </view>
 
   <!-- 加载中骨架 -->
-  <view wx:elif="{{!firstLoaded}}" class="page-body">
+  <!-- ★ M8：切换通知分类时 loading=true 但 firstLoaded 已是 true，需继续显示骨架而不是「暂无通知」 -->
+  <view wx:elif="{{loading || !firstLoaded}}" class="page-body">
     <view wx:for="{{[1,2,3]}}" wx:key="*this" class="card notice-sk">
       <view class="sk notice-sk__icon"></view>
       <view class="flex-1">
@@ -69,6 +70,16 @@
   </view>
 
   <!-- 空态 -->
+  <!-- ★ B7：加载失败 → 错误态 + 重试，不再误显示「暂无通知」 -->
+  <empty
+    wx:elif="{{loadError}}"
+    icon="📡"
+    text="通知加载失败"
+    desc="{{loadError}}"
+    btn="重新加载"
+    bindaction="onRetry"
+  />
+
   <empty
     wx:else
     icon="📭"

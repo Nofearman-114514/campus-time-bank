@@ -30,7 +30,9 @@ Page({
     rangeOptions: RANGE_OPTIONS,
     list: [],
     scanned: 0,
-    loading: true
+    loading: true,
+    /** ★ B7：异常监控加载失败时的错误态（与「没有可疑账户」区分，带重试） */
+    loadError: ''
   },
 
   onLoad() { this._boot() },
@@ -42,19 +44,28 @@ Page({
   },
 
   async load() {
-    this.setData({ loading: true })
+    // ★ M7：请求序号 —— 快速切换 7/30/90 天时丢弃过期响应，避免旧数据覆盖新筛选
+    const seq = (this._anomalySeq = (this._anomalySeq || 0) + 1)
+    this.setData({ loading: true, loadError: '' })
     try {
       const res = (await api.admin.anomalies({ days: this.data.days })) || {}
+      if (seq !== this._anomalySeq) return
       const list = (res.list || []).map(it => Object.assign({}, it, {
         // ★ F-06：Array.from 取完整首字符，避免 emoji 昵称被截成半个代理对
         avatarText: (Array.from(it.nickName || '?')[0]) || '?',
         shortId: (it.openid || '').slice(-6)
       }))
-      this.setData({ list: list, scanned: Number(res.scanned || 0), loading: false })
+      this.setData({ list: list, scanned: Number(res.scanned || 0), loading: false, loadError: '' })
     } catch (e) {
-      this.setData({ loading: false })
-      util.toast((e && e.message) || '加载失败')
+      if (seq !== this._anomalySeq) return
+      // ★ B7：失败 → 错误态 + 重试，不再误显示「这个区间没有可疑账户」
+      this.setData({ loading: false, list: [], scanned: 0, loadError: (e && (e.message || e.errMsg)) || '加载失败，请重试' })
     }
+  },
+
+  /** ★ B7：错误态「重新加载」 */
+  onRetry() {
+    this.load()
   },
 
   onRange(e) {

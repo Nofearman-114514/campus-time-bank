@@ -18,6 +18,7 @@
   <view class="an-scanned">已扫描 {{scanned}} 笔已完成订单，命中 {{list.length}} 个可疑账户</view>
 
   <view wx:if="{{loading}}" class="an-empty">分析中…</view>
+  <view wx:elif="{{loadError}}" class="an-empty">{{loadError}}<text style="color:var(--c-primary);margin-left:12rpx" bindtap="onRetry">重新加载</text></view>
   <view wx:elif="{{!list.length}}" class="an-empty">这个区间没有可疑账户</view>
 
   <block wx:else>

@@ -104,3 +104,6 @@
   border-radius: 10rpx;
   font-size: var(--fs-mini); color: var(--c-t2);
 }
+
+/* ★ B7：错误态里的「重新加载」文字按钮 */
+.ap-retry { color: var(--c-primary); margin-left: 16rpx; font-weight: 600; }

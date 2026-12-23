@@ -55,6 +55,14 @@ Page({
     const app = getApp()
     this._onSkillChange = () => this.resetAndLoad()
     app.on('skillChange', this._onSkillChange)
+    /*
+     * ★ B14：逆地址解析是异步增强（getLocation 不会等它）；配置了 QQMAP_KEY 时，
+     *   解析完成会 emit('locationName')。此前全项目没人监听 → 首页位置名一直不更新。
+     */
+    this._onLocationName = (name) => {
+      if (name) this.setData({ locationName: name })
+    }
+    app.on('locationName', this._onLocationName)
 
     this.loadBase()
     this.loadList(true)
@@ -64,11 +72,14 @@ Page({
   onShow() {
     const app = getApp()
     app.selectTab(this, 0)
+    // ★ B3：切回缓存的广场页时，刷新本页 tabBar 实例的未读角标（以前只同步 selected，角标一直是旧的）
+    app.refreshTabBadge()
   },
 
   onUnload() {
     const app = getApp()
     app.off('skillChange', this._onSkillChange)
+    app.off('locationName', this._onLocationName)
   },
 
   /* ================================================================
@@ -194,11 +205,36 @@ Page({
   /** 排序切换；未授权定位时禁止「离我最近」 */
   onSort(e) {
     const key = e.currentTarget.dataset.key || 'new'
-    if (key === this.data.sort) return
-    if (key === 'near' && this.data.locationDenied) {
+    /*
+     * ★ 新-1（M5 修复引入）：用户一旦改选其它排序（包括再次点当前排序，如默认「最新」），
+     *   必须取消「定位完成后自动切到离我最近」的挂起意图；否则定位返回会把用户刚选的排序抢回 near。
+     */
+    if (key !== 'near') {
+      this._pendingNear = false
+      if (key === this.data.sort) return
+      this._markDirty()
+      this.setData({ sort: key })
+      this.resetAndLoad()
+      return
+    }
+    if (this.data.locationDenied) {
+      this._pendingNear = false
       util.toast('未获取到定位，无法按距离排序')
       return
     }
+    /*
+     * 定位未完成时切 near 会拿不到坐标、云端静默降级为最新发布，界面却仍高亮「离我最近」。
+     * 先挂起 _pendingNear，等定位成功再切排序并带坐标重刷；非 near 分支统一清掉 _pendingNear。
+     */
+    const app = getApp()
+    if (!this.data.located || !app.globalData.location) {
+      this._pendingNear = true
+      util.toast('正在定位，定位完成后将按距离排序')
+      if (!this.data.locating) this.loadLocation()
+      return
+    }
+    this._pendingNear = false
+    if (key === this.data.sort) return
     this._markDirty()
     this.setData({ sort: key })
     this.resetAndLoad()
@@ -221,23 +257,47 @@ Page({
       loc = null
     }
     this.setData({ locating: false, locationDenied: !loc, located: !!loc })
+    // ★ B14：重定位后若已有（或随后由事件回传的）中文地点名，同步到首页
+    if (loc && app.globalData.locationName) this.setData({ locationName: app.globalData.locationName })
+    if (this._pendingNear || this.data.sort === 'near') {
+      if (!loc) {
+        this._pendingNear = false
+      } else {
+        this._pendingNear = false
+        if (this.data.sort !== 'near') this.setData({ sort: 'near' })
+        this.resetAndLoad()
+      }
+    }
     if (!loc) {
       util.toast('未获取到定位，可在设置中开启位置权限')
       return
     }
     util.toastOk('定位已更新')
-    if (this.data.sort === 'near') this.resetAndLoad()
   },
 
   /** 首次定位：失败不反复弹窗，只置灰「离我最近」 */
   async loadLocation() {
     const app = getApp()
-    const loc = await app.getLocation()
+    if (this.data.locating) return
+    this.setData({ locating: true })
+    let loc = null
+    try { loc = await app.getLocation() } catch (e) { loc = null }
     this.setData({
+      locating: false,
       located: !!loc,
       locationDenied: !loc,
       locationName: app.globalData.locationName || ''
     })
+    // ★ M5：定位完成 —— 若用户排队了「离我最近」或当前就是 near，现在带坐标重刷
+    if (loc) {
+      if (this._pendingNear || this.data.sort === 'near') {
+        this._pendingNear = false
+        if (this.data.sort !== 'near') this.setData({ sort: 'near' })
+        this.resetAndLoad()
+      }
+    } else {
+      this._pendingNear = false
+    }
   },
 
   /** 轮播点击（有 link 才跳转，站内路径用 navigateTo） */
@@ -264,6 +324,16 @@ Page({
     const item = (e.detail && e.detail.item) || {}
     if (!item._id) return
     wx.navigateTo({ url: `/pages/skill/detail/detail?id=${item._id}` })
+  },
+
+  /** ★ H3：技能卡片作者栏 → 作者主页（以前组件触发了 author 事件，但广场/搜索都没绑 bindauthor，点了没反应） */
+  onAuthor(e) {
+    const openid = (e.detail && e.detail.openid) || ''
+    if (!openid) return
+    wx.navigateTo({
+      url: `/pages/user/home/home?openid=${encodeURIComponent(openid)}`,
+      fail: () => util.toast('页面打开失败，请稍后重试')
+    })
   },
 
   /** 重试 */

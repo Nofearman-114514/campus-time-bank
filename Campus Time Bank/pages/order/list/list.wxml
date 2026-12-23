@@ -45,6 +45,16 @@
 
     <loading-skeleton wx:if="{{loading}}" type="order" count="{{3}}" />
 
+    <!-- ★ B5：首载/切换角色或筛选失败 → 明确错误态 + 重试，不再误显示「还没有买到过服务」 -->
+    <empty
+      wx:elif="{{loadError}}"
+      icon="📡"
+      text="订单加载失败"
+      desc="{{loadError}}"
+      btn="重新加载"
+      bindaction="onRetry"
+    />
+
     <block wx:elif="{{list.length}}">
       <order-card
         wx:for="{{list}}"

@@ -38,7 +38,6 @@ const {
  *   ② 只能申诉**自己的**处置
  *   ③ 同一处置只能有一条未结案的申诉
  */
-const APPEAL_WINDOW_MS = 7 * 24 * 3600 * 1000
 /** 可申诉的处置类型 */
 const APPEAL_TYPES = ['credit', 'skill']
 
@@ -327,12 +326,9 @@ async function badges(event) {
   }
 }
 
-/** reviews —— 评价列表：received 按 toId / sent 按 fromId */
 /**
- * 全量「收到的评价」时间衰减加权分（B39）。
- * 与前端 utils/credit.js 的 weightedRating 同一公式：w = 0.9 ^ 距今天数，
- * 结果保留 1 位小数；只统计未隐藏的评价。数据库单次 get 上限 100 条，分页拉取
- * （最多 1000 条，避免极端数据量把 reviews 接口拖慢）。
+ * 全量「收到的评价」时间衰减加权分（w = 0.9 ^ 距今天数，保留 1 位小数，只统计未隐藏评价）。
+ * 分页拉取（单次 get 上限 100 条，最多 1000 条）；与前端 utils/credit.js 的 weightedRating 同一公式。
  */
 const REVIEW_WEIGHT_BATCH = 100
 const REVIEW_WEIGHT_MAX = 1000

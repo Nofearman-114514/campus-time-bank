@@ -881,11 +881,8 @@ async function handleAppeal(event) {
   const remark = event.remark ? String(event.remark).slice(0, 200) : ''
 
   /*
-   * ★ B48：用「条件更新」原子抢占申诉单，保证并发/连点只执行一次撤销。
-   *   两个管理员同时点「成立」时都可能在上面读到 status=0；这里把
-   *   `status: 0` 作为条件写入最终结果，只有 updated===1 的那一个请求
-   *   才能继续撤销处置 / 写反向流水 / 发通知；另一个拿到 409。
-   *   注意：不能先撤销再改状态 —— 那样两个请求都会先加一次信用分。
+   * 用条件更新原子抢占申诉单（status: 0 → 处理中），只有 updated === 1 的请求才能继续撤销处置/写反向流水/发通知，
+   * 并发或连点只有一个成功，另一个拿到 409；不能先撤销再改状态，否则会重复加信用分。
    */
   const claim = await db.collection(C.APPEALS)
     .where({ _id: a._id, status: 0 })
@@ -1102,6 +1099,7 @@ async function saveBanner(event) {
     status: event.status === undefined ? 1 : Number(event.status),
     updateTime: now()
   }
+
   const addRes = await db.collection(C.BANNERS).add({ data: Object.assign({ createTime: now() }, data) })
   return { id: addRes._id }
 }
@@ -1115,10 +1113,8 @@ async function deleteBanner(event) {
 }
 
 /**
- * 轮播链接白名单（★ F-18）：
- * - 只允许「站内已知页面路径（可带 ? 参数）」或 https:// 外链；空字符串表示不跳转；
- * - 拒绝 javascript:、http:、不存在/拼错的页面、`..` 路径穿越等；
- * - 前端 square.onBanner 对 tab 页用 switchTab，其余站内页 navigateTo，外链给「复制链接」提示。
+ * 轮播链接白名单：只允许站内已知页面路径（可带 ? 参数）或 https:// 外链，空字符串不跳转；
+ * 拒绝 javascript:/http:/不存在页面/`..` 路径穿越。前端对 tab 页用 switchTab，其余站内页 navigateTo，外链提示复制链接。
  */
 const BANNER_ALLOWED_PATHS = [
   '/pages/square/square',
@@ -1195,6 +1191,16 @@ async function saveConfig(event) {
     if (k === '_id' || k === 'updateTime') return
     if (data[k] === undefined) data[k] = cur[k]
   })
+
+  /*
+   * ★ B13：超时小时数不能为 0 —— 以前前端/云端都允许保存 0 并提示成功，
+   *   但运行期 `Number(config.x) || 24 / 72` 会把 0 当假值回退成默认值，管理员以为改了却没生效。
+   *   现在明确拒绝：必须为 ≥1 的整数（保存后运行时原样生效）。
+   */
+  assert(Number.isFinite(data.orderExpireHours) && Number.isInteger(data.orderExpireHours) && data.orderExpireHours >= 1,
+    '订单超时时间需为至少 1 小时的整数', 400)
+  assert(Number.isFinite(data.confirmExpireHours) && Number.isInteger(data.confirmExpireHours) && data.confirmExpireHours >= 1,
+    '自动确认时间需为至少 1 小时的整数', 400)
 
   // set 会整篇覆盖（_id 由 doc('global') 决定，不能再放进 data 里）
   await db.collection(C.CONFIG).doc('global').set({ data })

@@ -58,25 +58,4 @@ async function reverseGeocoder(latitude, longitude) {
   }
 }
 
-/**
- * 关键词 → 地点联想（地图选点增强，一般用不到，wx.chooseLocation 已够用）
- */
-async function suggestion(keyword, city) {
-  try {
-    const res = await request('/ws/place/v1/suggestion/', {
-      keyword,
-      region: city || '',
-      page_size: 10
-    })
-    return (res.data || []).map(i => ({
-      title: i.title,
-      address: i.address,
-      latitude: i.location.lat,
-      longitude: i.location.lng
-    }))
-  } catch (e) {
-    return []
-  }
-}
-
-module.exports = { available, request, reverseGeocoder, suggestion }
+module.exports = { available, reverseGeocoder }

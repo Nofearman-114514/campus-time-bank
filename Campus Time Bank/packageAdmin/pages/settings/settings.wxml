@@ -38,14 +38,14 @@
         <input class="form-row__input nums" type="number" value="{{config.orderExpireHours}}" data-key="orderExpireHours" bindinput="onField" />
         <text class="form-row__unit">小时</text>
       </view>
-      <view class="field-tip">订单创建后超过该时长仍无人接单，系统自动取消并解冻买家时间币（对应 orders.expireTime）。</view>
+      <view class="field-tip">订单创建后超过该时长仍无人接单，系统自动取消并解冻买家时间币（对应 orders.expireTime）。至少 1 小时，填 0 会被拒绝。</view>
 
       <view class="form-row">
         <text class="form-row__label">待确认超时</text>
         <input class="form-row__input nums" type="number" value="{{config.confirmExpireHours}}" data-key="confirmExpireHours" bindinput="onField" />
         <text class="form-row__unit">小时</text>
       </view>
-      <view class="field-tip">服务者标记完成、买家迟迟不确认时，超过该时长系统自动确认并把时间币结算给服务者（相当于自动打款）。</view>
+      <view class="field-tip">服务者标记完成、买家迟迟不确认时，超过该时长系统自动确认并把时间币结算给服务者（相当于自动打款）。至少 1 小时，填 0 会被拒绝。</view>
 
       <view class="form-row">
         <text class="form-row__label">最低下单信用分</text>

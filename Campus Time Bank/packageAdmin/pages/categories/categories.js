@@ -16,6 +16,8 @@ Page({
   data: {
     list: [],
     loading: true,
+    /** ★ B7：分类列表加载失败时的错误态（与「还没有技能分类」区分，带重试） */
+    loadError: '',
     skillCountReady: false,
     form: Object.assign({}, EMPTY_FORM)
   },
@@ -39,7 +41,7 @@ Page({
    * 数据
    * ================================================================ */
   async loadList() {
-    this.setData({ loading: true })
+    this.setData({ loading: true, loadError: '' })
     try {
       const res = (await api.admin.categories({})) || {}
       const list = (res.list || []).map(c => ({
@@ -55,13 +57,18 @@ Page({
       })).sort((a, b) => a.sort - b.sort)
 
       const ready = list.every(c => c.skillCount !== null)
-      this.setData({ list, loading: false, skillCountReady: ready })
+      this.setData({ list, loading: false, skillCountReady: ready, loadError: '' })
       // 兼容未返回 skillCount 的旧后端：分页拉全量兜底统计
       if (!ready) this.loadSkillCounts()
     } catch (e) {
-      this.setData({ loading: false })
-      util.toast(e.message)
+      // ★ B7：加载失败 → 错误态 + 重试，不再误显示「还没有技能分类」
+      this.setData({ loading: false, list: [], skillCountReady: false, loadError: (e && (e.message || e.errMsg)) || '加载失败，请重试' })
     }
+  },
+
+  /** ★ B7：错误态「重新加载」 */
+  onRetry() {
+    this.loadList()
   },
 
   /** 统计各分类下的技能数（失败不影响主流程，仅不展示数量） */
@@ -98,7 +105,10 @@ Page({
     const list = this.data.list
     const i = list.findIndex(c => c._id === id)
     const j = i + dir
-    if (i < 0 || j < 0 || j >= list.length) return
+    if (i < 0) return
+    // ★ L4：首行上移 / 末行下移以前静默 return，按钮变灰但仍可点 → 给明确反馈
+    if (j < 0) return util.toast('已经是第一个了')
+    if (j >= list.length) return util.toast('已经是最后一个了')
     if (this._moving) return
     this._moving = true
 

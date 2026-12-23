@@ -18,7 +18,6 @@ const api = require('../../utils/api')
 const util = require('../../utils/util')
 
 const MAX_IMAGES = 3
-const MAX_REASON = 200
 const TYPE_TEXT = { credit: '信用分被扣', skill: '技能被下架' }
 /** 可申诉窗口：与云端 appealCreate 的 7×24 小时（168 小时）一致 */
 const APPEAL_WINDOW_DAYS = 7
@@ -50,6 +49,8 @@ Page({
     fixedTarget: false,
     targets: [],
     targetsLoading: false,
+    /** ★ B7：可申诉对象加载失败（与「暂无可申诉的处置」区分，带重试） */
+    targetsError: '',
     selectedKey: '',
 
     reason: '',
@@ -60,11 +61,14 @@ Page({
     /* 我的申诉 */
     list: [],
     loading: true,
+    /** ★ B7：我的申诉加载失败（与「还没有提交过申诉」区分，带重试） */
+    listError: '',
     submitting: false,
     mockMode: false
   },
 
   onLoad(options) {
+    this._destroyed = false
     const opt = options || {}
     const type = safeDecode(opt.type || 'credit')
     const targetId = safeDecode(opt.targetId || '')
@@ -85,7 +89,17 @@ Page({
     if (!this.data.fixedTarget) this.loadTargets()
   },
 
+  onUnload() {
+    // ★ M2 延伸：清理提交成功后的延时刷新，避免页面卸载后仍 setData
+    this._destroyed = true
+    if (this._refreshTimer) {
+      clearTimeout(this._refreshTimer)
+      this._refreshTimer = null
+    }
+  },
+
   async loadList() {
+    this.setData({ loading: true, listError: '' })
     try {
       const res = (await api.user.appealList({ page: 1, size: 20 })) || {}
       const STATUS = { 0: '待处理', 1: '已成立', 2: '未成立' }
@@ -97,11 +111,14 @@ Page({
         // ★ M-01：formatTime 第二参是布尔 withSecond；原传格式串会误带秒
         timeText: util.formatTime(it.createTime)
       }))
-      this.setData({ list: list, loading: false })
+      this.setData({ list: list, loading: false, listError: '' })
     } catch (e) {
-      this.setData({ loading: false })
+      this.setData({ loading: false, listError: (e && (e.message || e.errMsg)) || '加载失败，请重试' })
     }
   },
+
+  /** ★ B7：我的申诉加载失败后重试 */
+  onRetryList() { this.loadList() },
 
   /* ---------------- 表单 ---------------- */
   /**
@@ -113,14 +130,24 @@ Page({
    */
   async loadTargets() {
     const seq = (this._targetSeq = (this._targetSeq || 0) + 1)
-    this.setData({ targetsLoading: true })
+    this.setData({ targetsLoading: true, targetsError: '' })
     try {
-      const [credits, skills, appeals] = await Promise.all([
-        api.user.creditLogs({ page: 1, size: 50 }).catch(() => ({ list: [] })),
-        api.skill.myList({ page: 1, size: 50 }).catch(() => ({ list: [] })),
-        api.user.appealList({ page: 1, size: 50 }).catch(() => ({ list: [] }))
+      const wrap = p => p.then(v => ({ ok: true, v })).catch(e => ({ ok: false, e }))
+      const [cr, sr, ar] = await Promise.all([
+        wrap(api.user.creditLogs({ page: 1, size: 50 })),
+        wrap(api.skill.myList({ page: 1, size: 50 })),
+        wrap(api.user.appealList({ page: 1, size: 50 }))
       ])
       if (seq !== this._targetSeq) return
+      // ★ B7：三个来源全失败 → 明确错误态 + 重试，不再伪装成「暂无可申诉的处置」
+      if (!cr.ok && !sr.ok && !ar.ok) {
+        const e0 = cr.e || sr.e || ar.e || {}
+        this.setData({ targets: [], targetsLoading: false, targetsError: e0.message || e0.errMsg || '可申诉对象加载失败，请重试' })
+        return
+      }
+      const credits = cr.ok ? (cr.v || { list: [] }) : { list: [] }
+      const skills = sr.ok ? (sr.v || { list: [] }) : { list: [] }
+      const appeals = ar.ok ? (ar.v || { list: [] }) : { list: [] }
 
       const pending = {}
       ;((appeals && appeals.list) || []).forEach(a => {
@@ -169,7 +196,7 @@ Page({
       rows.sort((a, b) => b.ts - a.ts)
       rows.forEach(r => { r.timeText = util.formatShort(r.createTime) || '' })
 
-      const patch = { targets: rows, targetsLoading: false }
+      const patch = { targets: rows, targetsLoading: false, targetsError: '' }
       // 之前选中的处置若已不在候选里（刚提交过 / 过期），清掉选择避免提交到失效对象
       if (this.data.selectedKey && !this.data.fixedTarget && !rows.some(r => r.key === this.data.selectedKey)) {
         patch.selectedKey = ''
@@ -179,9 +206,12 @@ Page({
       this.setData(patch)
     } catch (e) {
       if (seq !== this._targetSeq) return
-      this.setData({ targets: [], targetsLoading: false })
+      this.setData({ targets: [], targetsLoading: false, targetsError: (e && (e.message || e.errMsg)) || '可申诉对象加载失败，请重试' })
     }
   },
+
+  /** ★ B7：可申诉对象加载失败后重试 */
+  onRetryTargets() { this.loadTargets() },
 
   /** 点选一条可申诉的处置 */
   onPickTarget(e) {
@@ -239,7 +269,7 @@ Page({
     if (this.data.submitting) return
     if (!this.data.targetId) return util.toast('请先选择要申诉的处置')
     // ★ B52：用 trimAll 清洗零宽字符后再判空
-    const reason = util.trimAll(this.data.reason)
+    const reason = util.trimMultiline(this.data.reason)
     if (!reason) return util.toast('请填写申诉理由')
 
     const ok = await util.confirm(
@@ -283,7 +313,9 @@ Page({
         reset.typeText = TYPE_TEXT.credit
       }
       this.setData(reset)
-      setTimeout(() => {
+      this._refreshTimer = setTimeout(() => {
+        this._refreshTimer = null
+        if (this._destroyed) return
         this.loadList()
         if (!this.data.fixedTarget) this.loadTargets()
       }, 600)

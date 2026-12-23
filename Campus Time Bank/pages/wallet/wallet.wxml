@@ -110,7 +110,7 @@
     >{{item.text}}</view>
   </view>
 
-  <view wx:if="{{list.length}}" class="log-list">
+  <view wx:if="{{list.length && !loadError}}" class="log-list">
     <view
       wx:for="{{list}}"
       wx:key="_id"
@@ -128,9 +128,20 @@
     </view>
   </view>
 
-  <view wx:elif="{{!firstLoaded}}" class="card">
+  <!-- ★ M8：切换筛选时 list 先清空、firstLoaded 已是 true —— 需按 loading 显示骨架，不能直接落到空态 -->
+  <view wx:elif="{{loading || !firstLoaded}}" class="card">
     <view wx:for="{{[1,2,3]}}" wx:key="*this" class="sk log-sk"></view>
   </view>
+
+  <!-- ★ B7：info/logs 加载失败 → 错误态 + 重试，不再显示「还没有时间币记录」 -->
+  <empty
+    wx:elif="{{loadError}}"
+    icon="📡"
+    text="时间币数据加载失败"
+    desc="{{loadError}}"
+    btn="重新加载"
+    bindaction="onRetry"
+  />
 
   <empty
     wx:else

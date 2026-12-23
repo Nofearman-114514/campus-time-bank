@@ -59,7 +59,9 @@ Page({
     total: 0,
     loading: false,
     loadingMore: false,
-    firstLoaded: false
+    firstLoaded: false,
+    /** ★ B7：信用分明细加载失败时的错误态（与「还没有信用分变动」区分，带重试） */
+    loadError: ''
   },
 
   onLoad() {
@@ -135,7 +137,7 @@ Page({
     if (!reset && (this.data.loading || this.data.loadingMore)) return
     const seq = (this._logsSeq = (this._logsSeq || 0) + 1)
     const page = reset ? 1 : this.data.page + 1
-    this.setData({ loading: true, loadingMore: !reset && this.data.list.length > 0 })
+    this.setData(Object.assign({ loading: true, loadingMore: !reset && this.data.list.length > 0 }, reset ? { loadError: '' } : {}))
 
     try {
       const res = await api.user.creditLogs({ page: page, size: PAGE_SIZE })
@@ -146,14 +148,25 @@ Page({
         list: list,
         page: page,
         total: (res && res.total) || list.length,
-        hasMore: !!(res && res.hasMore)
+        hasMore: !!(res && res.hasMore),
+        loadError: ''
       })
     } catch (e) {
       if (seq !== this._logsSeq) return
-      util.toast((e && (e.message || e.errMsg)) || '加载失败，请重试')
+      const msg = (e && (e.message || e.errMsg)) || '加载失败，请重试'
+      // ★ B7：首次/下拉刷新失败 → 错误态 + 重试；加载更多失败保留列表并 toast
+      if (reset) this.setData({ loadError: msg })
+      else util.toast(msg)
     } finally {
       if (seq === this._logsSeq) this.setData({ loading: false, loadingMore: false, firstLoaded: true })
     }
+  },
+
+  /** ★ B7：错误态「重新加载」 */
+  onRetry() {
+    this.setData({ loading: true, firstLoaded: false, loadError: '' })
+    this.loadScore()
+    this.loadLogs(true)
   },
 
   /** 明细行兜底：见文件顶部 decorateCreditLog */
@@ -167,11 +180,6 @@ Page({
     // B17：无关联订单的信用分记录（如注册/评价/审核加分）点整行时给出反馈，不静默
     if (!id) return util.toast('该条信用分记录没有关联订单，仅作记录')
     wx.navigateTo({ url: '/pages/order/detail/detail?orderId=' + id })
-  },
-
-  /** → 去广场做一单，涨信用分 */
-  goSquare() {
-    wx.switchTab({ url: '/pages/square/square' })
   },
 
   /* ================================================================

@@ -426,7 +426,7 @@ async function requireUser(openid) {
   // ★ 注销要单独判断、单独文案。
   //   注销后 status 也是 0（禁止再登录），若直接落到「已被封禁」分支，
   //   用户会以为自己是违规被封 —— 明明是本人主动注销的。
-  if (u.canceled) throw new BizError(403, '该账号已注销，数据不可恢复。如需继续使用，请重新注册')
+  if (u.canceled) throw new BizError(403, '该账号已注销，数据不可恢复，无法继续使用。如需帮助请联系管理员')
   if (u.status === 0) throw new BizError(403, '账号已被封禁，如有疑问请联系管理员')
   return u
 }
@@ -780,19 +780,12 @@ function wrap(handler) {
 
 /* ============================ 校园范围（安全策略） ============================ */
 /**
- * 校园中心与有效半径（米）。
- *
- * ★ 这是一条**安全策略**，不是普通参数校验：任务只能发布在校内 ——
- *   校外的地点一旦出现纠纷或意外，学校无法及时介入处理。
- *   客户端（地图选点页 / 发布页）会拦，但客户端校验可被绕过，
- *   **云端这一层才是最后一道防线**。
- *
- * ★ 坐标基准：1 栋（山下男生宿舍）北纬 23°0'13"、东经 112°49'6"。
- *   最远的校内地点（新操场）距中心约 677 米，半径取 1200 米留出余量。
- * ★ 与 Campus Time Bank/utils/campus.js 的 CENTER / RADIUS 必须保持一致。
+ * 校园中心与有效半径（米）。任务只能发布在校内：校外地点出纠纷/意外学校难以及时介入。
+ * 坐标基准：1 栋（山下男生宿舍）23.001079, 112.823601；最远校内地点（图书馆）约 339m，半径取 700m 留余量。
+ * 必须与前端 utils/campus.js 的 CENTER / RADIUS 一致，并由云用例组 0 锁住；客户端可绕过，云端是最后一道防线。
  */
-const CAMPUS_CENTER = { lat: 23.003611, lng: 112.818333 }
-const CAMPUS_RADIUS = 1200
+const CAMPUS_CENTER = { lat: 23.001079, lng: 112.823601 }
+const CAMPUS_RADIUS = 700
 
 /** 两点间球面距离（米） */
 function distanceMeters(lat1, lng1, lat2, lng2) {
@@ -820,10 +813,8 @@ function assertInsideCampus(lat, lng) {
 }
 
 /**
- * 清洗不可见格式字符（B52）：零宽空格 U+200B、U+200C、U+2060、U+FEFF。
- * - U+200D（ZWJ）用于组合 emoji（如 👨‍👩‍👧），正文里保留，避免破坏用户昵称/消息里的 emoji；
- * - 只有当整串只剩 U+200D / 空白时才把 ZWJ 也清掉 —— 防止「只输入一个零宽连接符」绕过非空校验。
- * 前端 `Campus Time Bank/utils/util.js` 的 trimAll 使用同一口径。
+ * 清洗不可见格式字符（U+200B/200C/2060/FEFF）；U+200D（ZWJ）在组合 emoji 中保留，
+ * 仅当整串只剩 U+200D/空白时才清掉，防止用零宽连接符绕过非空校验。与前端 trimAll 口径一致。
  */
 function cleanText(v) {
   let s = String(v === undefined || v === null ? '' : v).replace(/[\u200B\u200C\u2060\uFEFF]/g, '')

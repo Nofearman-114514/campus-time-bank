@@ -109,7 +109,7 @@
     <block wx:elif="{{list.length}}">
       <view class="card-list">
         <view class="card-list__item" wx:for="{{list}}" wx:key="_id">
-          <skill-card item="{{item}}" bindcard="onCard" />
+          <skill-card item="{{item}}" bindcard="onCard" bindauthor="onAuthor" />
         </view>
       </view>
 

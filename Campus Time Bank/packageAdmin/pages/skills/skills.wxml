@@ -104,6 +104,16 @@
       <loading-skeleton type="list" count="{{4}}" />
     </view>
 
+    <!-- ★ B7：列表加载失败 → 错误态 + 重试，不再误显示空态或旧数据 -->
+    <empty
+      wx:elif="{{loadError}}"
+      icon="📡"
+      text="列表加载失败"
+      desc="{{loadError}}"
+      btn="重新加载"
+      bindaction="onRetry"
+    />
+
     <empty
       wx:elif="{{!list.length}}"
       icon="🧩"

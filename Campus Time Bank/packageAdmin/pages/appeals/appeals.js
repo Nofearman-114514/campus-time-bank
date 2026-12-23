@@ -37,7 +37,9 @@ Page({
     total: 0,
     hasMore: false,
     loading: true,
-    loadingMore: false
+    loadingMore: false,
+    /** ★ B7：申诉列表加载失败时的错误态（与「没有符合条件的申诉」区分，带重试） */
+    loadError: ''
   },
 
   onLoad() { this._boot() },
@@ -58,25 +60,42 @@ Page({
 
   async load(more) {
     if (more && (!this.data.hasMore || this.data.loadingMore)) return
+    // ★ M7：请求序号 —— 快速切换筛选时丢弃先发出的慢响应，避免旧列表覆盖新筛选结果
+    const seq = (this._appealsSeq = (this._appealsSeq || 0) + 1)
     const page = more ? this.data.page + 1 : 1
-    this.setData(more ? { loadingMore: true } : { loading: true })
+    this.setData(more ? { loadingMore: true } : { loading: true, loadError: '' })
     try {
       const params = { page: page, size: PAGE_SIZE }
       if (this.data.status !== '') params.status = Number(this.data.status)
       const res = (await api.admin.appeals(params)) || {}
+      if (seq !== this._appealsSeq) return
       const list = (res.list || []).map(it => Object.assign({}, it, this.decorate(it)))
       this.setData({
         list: more ? this.data.list.concat(list) : list,
         page: page,
         total: Number(res.total || 0),
         hasMore: !!res.hasMore,
+        loadError: '',
         loading: false,
         loadingMore: false
       })
     } catch (e) {
-      this.setData({ loading: false, loadingMore: false })
-      util.toast((e && e.message) || '加载失败')
+      if (seq !== this._appealsSeq) return
+      const msg = (e && (e.message || e.errMsg)) || '加载失败'
+      if (more) {
+        this.setData({ loading: false, loadingMore: false })
+        util.toast(msg)
+      } else {
+        // ★ B7：首载/切换筛选失败 → 错误态 + 重试（清空旧列表，避免残留旧筛选数据）
+        this.setData({ loading: false, loadingMore: false, list: [], total: 0, hasMore: false, loadError: msg })
+      }
     }
+  },
+
+  /** ★ B7：错误态「重新加载」 */
+  onRetry() {
+    this.load()
+    this.loadPending()
   },
 
   decorate(it) {
@@ -147,12 +166,5 @@ Page({
     } finally {
       this._handling = false
     }
-  },
-
-  goDetail(e) {
-    const id = e.currentTarget.dataset.id
-    const url = '/packageAdmin/pages/users/users?id=' + encodeURIComponent(id)
-    /* 申诉对象可能是技能或用户，这里只做提示，不强行跳转 */
-    util.toast('申诉对象 ID：' + id)
   }
 })

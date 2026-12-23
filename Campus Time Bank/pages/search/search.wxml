@@ -85,7 +85,7 @@
 
       <view class="card-list">
         <view class="card-list__item" wx:for="{{list}}" wx:key="_id">
-          <skill-card item="{{item}}" bindcard="onCard" />
+          <skill-card item="{{item}}" bindcard="onCard" bindauthor="onAuthor" />
           <!-- 高亮补充行：关键词命中处（列表卡片内部不可改，故在下方给出命中上下文） -->
           <view class="hl-note" data-id="{{item._id}}" bindtap="onCard">
             <text class="hl-note__label">匹配</text>

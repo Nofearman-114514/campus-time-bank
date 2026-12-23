@@ -69,6 +69,14 @@ Page({
     })
   },
 
+  onUnload() {
+    // ★ M2：清理提交成功后延时返回定时器
+    if (this._navTimer) {
+      clearTimeout(this._navTimer)
+      this._navTimer = null
+    }
+  },
+
   /* ================================================================
    * 表单交互
    * ================================================================ */
@@ -168,16 +176,35 @@ Page({
           targetTitle: this.data.targetTitle,
           targetUserId: this.data.targetUserId,
           reason: this.data.reason,
-          remark: util.trimAll(this.data.remark),
+          remark: util.trimMultiline(this.data.remark),
           images: images
         })
 
         util.toastOk('举报已提交')
         // 成功：保持锁定到返回上一页
         navigated = true
-        setTimeout(() => wx.navigateBack(), 900)
+        // ★ M2：定时器存实例 + onUnload 清理 + 回调校验仍在本页
+        this._navTimer = setTimeout(() => {
+          this._navTimer = null
+          if (getCurrentPages().pop() !== this) return
+          wx.navigateBack({ delta: 1, fail: () => util.switchTab('/pages/square/square') })
+        }, 900)
       } catch (e) {
         util.hideLoading()
+        /*
+         * ★ L2：云端对「同一用户 + 同一对象 + 待处理举报」有去重（409「你已举报过该内容…」）。
+         *   若首次请求实际已成功但响应超时，cloud.call 重试会命中这条 409 —— 实际已提交成功，按成功返回。
+         */
+        if (phase === 'submit' && e && e.code === 409 && /已举报/.test(e.message || '')) {
+          util.toastOk('举报已提交')
+          navigated = true
+          this._navTimer = setTimeout(() => {
+            this._navTimer = null
+            if (getCurrentPages().pop() !== this) return
+            wx.navigateBack({ delta: 1, fail: () => util.switchTab('/pages/square/square') })
+          }, 900)
+          return
+        }
         // ★ B30：图片上传失败给「图片上传失败，请重试」；其它错误也兜底到 errMsg
         util.toast(errText(e, phase === 'upload' ? '图片上传失败，请重试' : '提交失败，请重试'))
       }

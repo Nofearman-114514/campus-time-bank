@@ -224,7 +224,7 @@ Page({
 
   async onSubmitReply() {
     if (this.data.replying) return
-    const content = util.trimAll(this.data.replyContent)
+    const content = util.trimMultiline(this.data.replyContent)
     const target = this.data.replyTarget || {}
     if (!target._id) return
     if (!content) return util.toast('请填写回复内容')

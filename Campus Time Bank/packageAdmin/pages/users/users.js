@@ -42,6 +42,7 @@ Page({
     total: 0,
     hasMore: false,
     loading: true,
+    loadError: '',
     loadingMore: false,
 
     /* 调整时间币弹层 */
@@ -102,7 +103,7 @@ Page({
     const keyword = (this.data.keyword || '').trim()
     const authStatus = this.data.authStatus
     const status = this.data.status
-    this.setData(reset ? { loading: true, loadingMore: false } : { loadingMore: true })
+    this.setData(reset ? { loading: true, loadingMore: false, loadError: '' } : { loadingMore: true })
 
     try {
       // 筛选条件为「全部」时不带该字段（避免云端按 '' 过滤成空列表）
@@ -123,14 +124,22 @@ Page({
         page,
         total: Number(res.total || list.length),
         hasMore: !!res.hasMore,
+        loadError: '',
         loading: false,
         loadingMore: false
       })
     } catch (e) {
       if (seq !== this._listSeq) return
-      this.setData({ loading: false, loadingMore: false })
-      util.toast(e.message)
+      const msg = (e && (e.message || e.errMsg)) || '加载失败，请重试'
+      // ★ B7：首次/切换筛选失败 → 错误态 + 重试（清空旧列表，避免失败后残留旧数据/假空态）；加载更多失败保留列表并 toast
+      if (reset) this.setData({ loading: false, loadingMore: false, list: [], total: 0, hasMore: false, loadError: msg })
+      else { this.setData({ loading: false, loadingMore: false }); util.toast(msg) }
     }
+  },
+
+  /** ★ B7：列表加载失败后的「重新加载」 */
+  onRetry() {
+    this.loadList(true)
   },
 
   /** 列表项补全展示字段（WXML 里不能调 JS） */

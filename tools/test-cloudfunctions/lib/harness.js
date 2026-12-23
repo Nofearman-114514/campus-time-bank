@@ -57,7 +57,6 @@ for (const n of FUNC_NAMES) {
  * 不打断测试报告；失败时自动回显最后若干行，便于定位。 */
 const logs = []
 const rawLog = console.log.bind(console)
-const rawError = console.error.bind(console)
 console.log = (...a) => { logs.push(a.map(x => (typeof x === 'string' ? x : JSON.stringify(x))).join(' ')) }
 console.error = (...a) => { logs.push('[stderr] ' + a.map(x => (typeof x === 'string' ? x : (x && x.message) || JSON.stringify(x))).join(' ')) }
 

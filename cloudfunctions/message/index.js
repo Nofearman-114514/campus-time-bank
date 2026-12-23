@@ -274,20 +274,39 @@ async function send(event) {
   // 文本消息落库前必须 trim，否则首尾空格会直接进会话列表的 lastMsg
   const finalContent = type === 'text' ? content.trim() : content
 
+  /*
+   * ★ L2：发送幂等键 —— 云函数调用在弱网下默认 retry=1；首次实际成功但响应超时后，
+   *   重试会带同一个 clientToken 再来一次。命中已有消息时直接返回原 msgId，不重复落库、不重复加未读。
+   */
+  const clientToken = String(event.clientToken || '').trim().slice(0, 80)
+  if (clientToken) {
+    try {
+      const dup = await db.collection(C.MESSAGES)
+        .where({ _openid: me._openid, clientToken })
+        .limit(1)
+        .get()
+      const existed = (dup.data || [])[0]
+      if (existed) return { msgId: existed._id, createTime: existed.createTime, duplicate: true }
+    } catch (e) {
+      console.warn('[message.send] clientToken 幂等查询失败，继续正常发送：', e && e.message)
+    }
+  }
+
   const createTime = now()
   // ★ messages 权限为「所有用户可读，仅创建者可写」，_openid 必须显式写成发送者
-  const addRes = await db.collection(C.MESSAGES).add({
-    data: {
-      _openid: me._openid,
-      chatId: chat._id,
-      fromId: me._openid,
-      toId,
-      type,
-      content: finalContent,
-      read: false,
-      createTime
-    }
-  })
+  const msgData = {
+    _openid: me._openid,
+    chatId: chat._id,
+    fromId: me._openid,
+    toId,
+    type,
+    content: finalContent,
+    read: false,
+    createTime
+  }
+  // 仅带 token 的消息写 clientToken 字段（保持旧消息字段集合不变，兼容既有用例/旧客户端）
+  if (clientToken) msgData.clientToken = clientToken
+  const addRes = await db.collection(C.MESSAGES).add({ data: msgData })
 
   await db.collection(C.CHATS).doc(chat._id).update({
     data: {

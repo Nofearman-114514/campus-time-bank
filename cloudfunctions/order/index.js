@@ -129,6 +129,12 @@ async function awardBadges(openid, ids) {
   return add
 }
 
+/** ★ B13：超时小时数必须是正数；0 / 负数 / 非数字回退默认值（与保存校验口径一致） */
+function hoursOf(v, dft) {
+  const n = Number(v)
+  return isFinite(n) && n > 0 ? n : dft
+}
+
 /** 连续按时完成记录清零（接单后取消 / 爽约） */
 async function resetStreak(openid) {
   const u = await getUser(openid)
@@ -247,11 +253,8 @@ async function actionCreate(event, openid) {
   if (isNeed) buyer = await getUser(skill.authorId)
 
   /*
-   * ★ B43 下单幂等：前端每次进入下单页生成一个 clientToken，同一次尝试（含网络超时重试）
-   *   复用同一个 token。若该买家已用此 token 建过单，直接返回原订单 ——
-   *   不重复冻结余额、不重复累加 orderCount / 发通知 / 写流水。
-   *   必须放在余额/信用分/同时进行订单数校验**之前**：重试时首单已扣款/已占用额度，
-   *   再走校验会把幂等重试误判成「余额不足 / 超出上限」。
+   * 下单幂等：同一买家复用同一 clientToken 时直接返回原订单，不重复冻结/计数/通知/写流水。
+   * 必须放在余额/信用分/同时进行订单数校验之前 —— 重试时首单已扣款占额度，再走校验会误判为余额不足/超限。
    */
   const clientToken = String(event.clientToken || '').trim().slice(0, 80)
   if (clientToken && buyer) {
@@ -295,7 +298,7 @@ async function actionCreate(event, openid) {
 
   const orderNo = genOrderNo()
   const createTime = now()
-  const expireTime = hoursLater(Number(config.orderExpireHours) || 24)
+  const expireTime = hoursLater(hoursOf(config.orderExpireHours, 24))
   const remark = cleanText(event.remark == null ? '' : event.remark).trim().slice(0, 200)
   const expectTime = cleanText(event.expectTime == null ? '' : event.expectTime).trim().slice(0, 50)
   const contact = cleanText(event.contact == null ? '' : event.contact).trim().slice(0, 50)
@@ -841,8 +844,9 @@ async function handleTimeouts(opt) {
   const o = opt || {}
   const batch = Math.max(1, Number(o.batch) || 20)   // 单批上限，防止云函数超时
   const config = await getConfig()
-  const expireHours = Number(config.orderExpireHours) || 24
-  const confirmHours = Number(config.confirmExpireHours) || 72
+  // ★ B13：配置保存时已禁止 0/非正整数；历史遗留的 0 在这里也按默认值兜底
+  const expireHours = hoursOf(config.orderExpireHours, 24)
+  const confirmHours = hoursOf(config.confirmExpireHours, 72)
   const t = now()
   let closed = 0
   let settled = 0

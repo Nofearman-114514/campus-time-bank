@@ -12,6 +12,9 @@
   overflow: hidden;
 }
 
+/* ★ M4：缺 chatId 的错误态（无导航栏，留出顶部状态栏高度） */
+.room-invalid { padding: 240rpx var(--sp) 0; }
+
 /* ---------------- 导航栏右侧「查看订单」 ---------------- */
 .nb-right { padding-right: 200rpx; }
 

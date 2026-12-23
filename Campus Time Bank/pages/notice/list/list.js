@@ -52,7 +52,9 @@ Page({
     loading: false,
     loadingMore: false,
     firstLoaded: false,
-    reading: false      // 正在「全部已读」
+    reading: false,     // 正在「全部已读」
+    /** ★ B7：通知列表首载/切换分类失败时的错误态（与「暂无通知」区分，带重试） */
+    loadError: ''
   },
 
   onLoad() {
@@ -94,7 +96,7 @@ Page({
     const seq = (this._listSeq = (this._listSeq || 0) + 1)
     const page = reset ? 1 : this.data.page + 1
     const type = this.data.activeType
-    this.setData({ loading: true, loadingMore: !reset && this.data.list.length > 0 })
+    this.setData(Object.assign({ loading: true, loadingMore: !reset && this.data.list.length > 0 }, reset ? { loadError: '' } : {}))
 
     try {
       const res = await api.message.notices({
@@ -109,14 +111,25 @@ Page({
         list: list,
         page: page,
         total: (res && res.total) || list.length,
-        hasMore: !!(res && res.hasMore)
+        hasMore: !!(res && res.hasMore),
+        loadError: ''
       })
     } catch (e) {
       if (seq !== this._listSeq) return
-      util.toast(e.message)
+      const msg = (e && (e.message || e.errMsg)) || '加载失败，请重试'
+      // ★ B7：首载/切换分类失败 → 错误态 + 重试；加载更多失败保留列表并 toast
+      if (reset) this.setData({ loadError: msg })
+      else util.toast(msg)
     } finally {
       if (seq === this._listSeq) this.setData({ loading: false, loadingMore: false, firstLoaded: true })
     }
+  },
+
+  /** ★ B7：错误态「重新加载」 */
+  onRetry() {
+    this.setData({ loading: true, loadError: '' })
+    this.loadList(true)
+    this.loadUnread()
   },
 
   /* ================================================================

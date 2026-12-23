@@ -82,6 +82,8 @@ async function call(name, data, opts) {
       return res
     } catch (e) {
       if (e instanceof BizError) throw e
+      // ★ B1：保留 mock 的业务错误码（MockError.code），与云端一样给出 403/400/409 等，不再一律包成 500
+      if (e instanceof mock.MockError) throw new BizError(e.code || 500, e.message || '操作失败')
       throw new BizError(500, e.message || '模拟数据异常')
     }
   }

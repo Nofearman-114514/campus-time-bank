@@ -1,6 +1,7 @@
 # 校内时间积分平台 · 大学生技能互助平台
 
-> 最后更新：2026-12 | 适用版本：v0.6.9
+> 最后更新：2026-12 | 适用版本：v0.6.13
+> 毕业设计标准题目：**基于微信小程序的校内时间积分平台设计与实现**（2026-12-21 确定；项目昵称「校园时间银行」）
 
 用「时间币」结算的校园技能互助小程序：**1 次服务 = 若干时间币**，时间币**不可充值、不可提现**，
 只能靠帮助他人赚取、靠求助他人消耗。专科毕业设计作品。
@@ -177,7 +178,7 @@ campus-time-bank/
 │       ├── stub/wx-server-sdk.js  内存版 SDK（含事务快照隔离、写冲突检测与重试）
 │       ├── lib/harness.js         模块解析劫持 + 断言引擎 + 报告渲染
 │       ├── lib/fixtures.js        夹具：用户 / 技能 / 配置 / 订单
-│       └── cases/                 17 个用例文件 → 145 组 / 2622 条断言
+│       └── cases/                 17 个用例文件 → 145 组 / 2679 条断言
 │
 └── docs/                          设计文档
     ├── ARCHITECTURE.md            ★ 架构与接口契约（唯一事实来源，冻结契约）
@@ -205,7 +206,7 @@ campus-time-bank/
 node tools/smoke-test-mock.js
 #    期望输出：通过 66  失败 0  跳过 0     ← 离线数据层：76 个 action 全量跑一遍
 node tools/test-cloudfunctions/run.js
-#    期望输出：通过 2622 / 失败 0          ← 云函数离线回归：2622 条断言 / 145 组
+#    期望输出：通过 2679 / 失败 0          ← 云函数离线回归：2679 条断言 / 145 组
 ```
 
 离线模式能看：广场列表与排序、技能详情、发布表单、订单全状态流转、时间币流水与趋势、
@@ -246,7 +247,7 @@ node tools/sync-shared.mjs
 | `node tools/sync-shared.mjs` | 把 `cloudfunctions/_shared/index.js` 复制到每个云函数的 `shared/` 子目录（8 个副本） | **每次修改 `_shared` 后必跑**；否则上传的云函数用的还是旧共享代码（云开发每个函数独立打包，无法跨目录 `require('../_shared')`）。⚠️ 副本是**构建产物**，不要手改，也不计入代码量 |
 | `node tools/check-project.mjs` | 结构自检：页面四件套完整性、`usingComponents` 路径、页面调用的 `api.x.y()` 是否存在、mock 覆盖率（76/76）、`require` 相对路径、tabBar 声明、云函数目录结构、事件绑定、`wx:for` 的 `wx:key`、**`<text>` 内容跨行**（真机会因此偏移）、模板变量、`app.*` 调用；并输出代码规模统计 | 提交前 / 答辩前跑一次；**当前全通过** |
 | `node tools/smoke-test-mock.js` | **离线数据层冒烟**：在 Node 里把 `api.js` 声明的 **76 个 action** 全部真实调用一遍（含订单状态机全流程断言：拒单退款、取消不扣分、确认结算到账、评价写入），验证离线模式下每个接口都有数据 | 改完 `mock.js` 或 `api.js` 后；答辩彩排前的保险 |
-| `node tools/test-cloudfunctions/run.js` | **★ 云函数离线回归测试**：纯 Node、零依赖、不连云环境，用内存版 `wx-server-sdk` 把 `order`（时间币事务核心）与 `wallet` 的业务规则全跑一遍 —— **145 组 / 2622 条断言 / 157 次数据库事务（含 7 次写冲突自动重试）**，约 1 秒跑完。可直接演示「并发下单不会超卖」「时间币账实守恒」「超时自动结算幂等」。详见 [tools/test-cloudfunctions/README.md](tools/test-cloudfunctions/README.md) | 改完 `order` / `wallet` / `_shared` 后立刻跑；也可接进 CI（退出码 0/1） |
+| `node tools/test-cloudfunctions/run.js` | **★ 云函数离线回归测试**：纯 Node、零依赖、不连云环境，用内存版 `wx-server-sdk` 把 `order`（时间币事务核心）与 `wallet` 的业务规则全跑一遍 —— **145 组 / 2679 条断言 / 157 次数据库事务（含 7 次写冲突自动重试）**，约 1 秒跑完。可直接演示「并发下单不会超卖」「时间币账实守恒」「超时自动结算幂等」。详见 [tools/test-cloudfunctions/README.md](tools/test-cloudfunctions/README.md) | 改完 `order` / `wallet` / `_shared` 后立刻跑；也可接进 CI（退出码 0/1） |
 | `node tools/fetch-echarts.mjs` | 从 CDN 重新下载 `ec-canvas.js / wx-canvas.js / echarts.js` 等 6 个文件到 `packageAdmin/components/ec-canvas/` | 仓库里已包含下载好的文件，**正常开发不需要执行**，仅在升级 ECharts 版本或文件损坏时用 |
 
 ### 6.2 页面级冒烟（需要一次性配置）
@@ -303,7 +304,7 @@ node tools/sync-shared.mjs
 
 所以项目有**两层自动化测试**，各管一段：
 ① `node tools/smoke-test-mock.js` —— 76 个 action 的**离线数据层冒烟**，保证每个接口都有数据可渲染；
-② `node tools/test-cloudfunctions/run.js` —— **云函数业务规则回归**（2622 条断言 / 145 组 / 157 次事务），在内存版 SDK 上真实跑订单状态机与时间币账务，但**不覆盖网络与权限层**。
+② `node tools/test-cloudfunctions/run.js` —— **云函数业务规则回归**（2679 条断言 / 145 组 / 157 次事务），在内存版 SDK 上真实跑订单状态机与时间币账务，但**不覆盖网络与权限层**。
 两者的定位都是「快速回归 + 可演示的证据」，不等于完整的系统测试（见 [tools/test-cloudfunctions/README.md](tools/test-cloudfunctions/README.md) 的「暂时没有覆盖的部分」）。
 
 **Q8：`echarts.js` 有 1MB 太大怎么办？**
@@ -333,10 +334,11 @@ node tools/sync-shared.mjs
 
 ## 九、作者与声明
 
-- **项目名称**：校内时间积分平台 —— 基于微信云开发的大学生技能互助平台
+- **毕业设计标准题目**：基于微信小程序的校内时间积分平台设计与实现（2026-12-21 确定；报告书封面/正文、任务书、评定表统一使用）
+- **项目昵称**：校园时间银行 / 校内时间积分平台
 - **项目性质**：专科毕业设计作品
 - **技术栈**：微信小程序原生框架 + 微信云开发（云数据库 / 云函数 / 云存储）+ ECharts for 微信小程序
-- **版本**：v0.6.9
+- **版本**：v0.6.13
 
 **声明**
 

@@ -98,7 +98,6 @@ module.exports = {
   isMock,
   isDebugOn,
   setDebugMode,
-  DEBUG_KEY,
   /**
    * 当前是否处于调试模式。
    *
@@ -134,8 +133,5 @@ module.exports = {
   PAGE_SIZE: 10,
 
   /** 附近技能默认半径（米） —— 一个校园大约 1~2 公里 */
-  NEAR_RADIUS: 3000,
-
-  /** 后端服务端要求的最低下单信用分（与 config.minCreditToOrder 保持一致） */
-  MIN_CREDIT: 60
+  NEAR_RADIUS: 3000
 }

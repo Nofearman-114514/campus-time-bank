@@ -366,18 +366,27 @@ Page({
    * 确认选择
    * ================================================================ */
   onConfirm() {
+    // ★ M1：确认锁 —— 连点两次会注册两个 400ms 延时返回，第一次回发布页、第二次把发布页也退掉
+    if (this._confirming) return
     const p = this.data.picked
     if (!p || !p.latitude || !p.longitude) {
       return util.toast('请先在地图上选择地点')
     }
     // ★ 最后一道客户端关卡（云端 skill.create 还会再校验一次）
     if (!this.checkInside(Number(p.latitude), Number(p.longitude))) return
+    this._confirming = true
     const payload = {
       name: p.name || '',
       address: p.address || '',
       latitude: p.latitude,
       longitude: p.longitude
     }
+    /*
+     * ★ B10 残留：单页栈（深链直达）没有发布页会来消费本地缓存 —— 若仍写 pickedLocation，
+     *   下次正常进入发布页 onShow 会把这次历史选点自动填上。单页栈不写缓存，并在卸载时兜底清掉。
+     */
+    const standalone = getCurrentPages().length <= 1
+    this._standalone = standalone
 
     // 方式一：事件通道回传（发布页优先使用）
     if (this._channel && typeof this._channel.emit === 'function') {
@@ -387,12 +396,42 @@ Page({
     }
 
     // 方式二：本地存储兜底
-    try {
-      wx.setStorageSync('pickedLocation', payload)
-    } catch (e) { /* 存储失败不影响返回 */ }
+    if (!standalone) {
+      try {
+        wx.setStorageSync('pickedLocation', payload)
+      } catch (e) { /* 存储失败不影响返回 */ }
+    }
 
     util.toastOk('地点已选择')
-    setTimeout(() => util.navBack(1), 400)
+    // ★ M1/M2：定时器挂到页面实例，onUnload 时清理，避免用户提前返回后又被多退一层
+    this._navTimer = setTimeout(() => {
+      this._navTimer = null
+      /*
+       * ★ B10：单页栈（深链直达选点页）时 navigateBack 必失败，以前没有兜底：
+       *   _confirming 永远为 true、取消也无反应，整页卡住。
+       *   改走 backOrHome（有上一页→返回；单页栈→回首页）；若仍失败则释放确认锁。
+       */
+      util.backOrHome()
+      this._releaseTimer = setTimeout(() => {
+        this._releaseTimer = null
+        if (getCurrentPages().pop() === this) this._confirming = false
+      }, 350)
+    }, 400)
+  },
+
+  onUnload() {
+    if (this._navTimer) {
+      clearTimeout(this._navTimer)
+      this._navTimer = null
+    }
+    if (this._releaseTimer) {
+      clearTimeout(this._releaseTimer)
+      this._releaseTimer = null
+    }
+    // ★ B10 残留：单页栈确认产生的缓存（若历史遗留）一并清掉，避免污染下一次发布页
+    if (this._standalone) {
+      try { wx.removeStorageSync('pickedLocation') } catch (e) { /* ignore */ }
+    }
   },
 
   /** 复制当前选中点的经纬度（方便把腾讯地图的真实坐标抄下来） */
@@ -409,6 +448,8 @@ Page({
 
   /** 取消 */
   onCancel() {
-    util.navBack(1)
+    // ★ B10：单页栈取消也要能退出（回首页），并释放确认锁
+    this._confirming = false
+    util.backOrHome()
   }
 })

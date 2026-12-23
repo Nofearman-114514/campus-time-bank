@@ -50,6 +50,14 @@ Page({
     this._boot()
   },
 
+  onUnload() {
+    // ★ B11：清理切换调试模式后的延时 reLaunch，手动返回后不再被强行拉回广场
+    if (this._debugTimer) {
+      clearTimeout(this._debugTimer)
+      this._debugTimer = null
+    }
+  },
+
   async _boot() {
     const ok = await guard.requireAdmin(this)
     if (!ok) return
@@ -97,11 +105,8 @@ Page({
       const app = getApp()
       if (app && app.globalData) {
         /*
-         * ★ B47：reLaunch 不会重跑 app.onLaunch，只清 isAdmin/isDebugger 还不够 ——
-         *   userInfo / openid / role / config 还是切换前的身份（实测：切到模拟模式后
-         *   仍显示在线 tset1，进「我的」刷新后才变成张小明）。
-         *   这里把所有身份缓存清干净，并**立刻用新模式强制登录一次**，
-         *   后续页面 reLaunch 时拿到的就是当前模式对应的用户（mock 张小明 / 在线 tset1）。
+         * 切换调试/在线模式后必须清空全部身份缓存（isAdmin/isDebugger/userInfo/openid/role/config），
+         * 并立刻用新模式强制登录一次 —— reLaunch 不会重跑 app.onLaunch，否则后续页面仍拿到旧身份。
          */
         const g = app.globalData
         g.userInfo = null
@@ -122,7 +127,11 @@ Page({
       }
       util.toast(on ? '已开启调试模式（使用模拟数据）' : '已关闭调试模式（回到云端数据）')
       // 延时一拍，让 toast 能被看到；reLaunch 会重建所有页面并按新模式取数
-      setTimeout(() => {
+      // ★ B11：定时器存实例 + onUnload 清理 + 回调校验当前页，用户提前返回不再被 reLaunch
+      if (this._debugTimer) clearTimeout(this._debugTimer)
+      this._debugTimer = setTimeout(() => {
+        this._debugTimer = null
+        if (getCurrentPages().pop() !== this) return
         wx.reLaunch({ url: '/pages/square/square' })
       }, 800)
     } catch (err) {
@@ -197,8 +206,24 @@ Page({
       confirmExpireHours: c.confirmExpireHours,
       minCreditToOrder: c.minCreditToOrder
     }
-    for (const k in nums) {
-      if (!/^\d+$/.test(String(nums[k]))) return util.toast('请把数值项填写为非负整数')
+    /*
+     * ★ B13：按字段给出不矛盾的提示 —— 两个超时小时数必须为 ≥1 的整数（0 以前能保存成功，
+     *   但运行期被 || 24 / || 72 顶回默认值）；注册赠送/最低信用分可为 0。原先统一提示
+     *   「请把数值项填写为非负整数」会让小时字段负数/小数路径与「至少 1 小时」规则自相矛盾。
+     */
+    const intRules = [
+      { key: 'registerBonus', label: '注册赠送时间币', min: 0 },
+      { key: 'orderExpireHours', label: '订单超时时间', min: 1, unit: '小时' },
+      { key: 'confirmExpireHours', label: '自动确认时间', min: 1, unit: '小时' },
+      { key: 'minCreditToOrder', label: '最低下单信用分', min: 0 }
+    ]
+    for (const rule of intRules) {
+      const raw = String(nums[rule.key]).trim()
+      if (!/^\d+$/.test(raw) || Number(raw) < rule.min) {
+        return util.toast(rule.min > 0
+          ? `${rule.label}需为至少 ${rule.min} ${rule.unit}的整数`
+          : `${rule.label}需填写非负整数`)
+      }
     }
     if (Number(nums.minCreditToOrder) > 150) return util.toast('最低下单信用分不能超过 150（信用分上限）')
     if (String(c.aboutUs || '').length > 300) return util.toast('「关于我们」文案请控制在 300 字内')

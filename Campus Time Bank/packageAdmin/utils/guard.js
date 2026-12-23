@@ -48,7 +48,21 @@ async function requireAdmin(pageVm) {
   if (ok) return true
 
   util.toast('无管理员权限')
-  setTimeout(backOrHome, 900)
+  /*
+   * ★ B11：900ms 返回定时器绑定到本次被守卫的页面 —— 到点时若用户已经手动返回/切走，
+   *   当前栈顶不再是该页面，就什么都不做，不会再多退一层（原实现会多退一页）。
+   */
+  if (pageVm) {
+    if (pageVm._guardBackTimer) clearTimeout(pageVm._guardBackTimer)
+  }
+  const timer = setTimeout(() => {
+    if (pageVm) {
+      pageVm._guardBackTimer = null
+      if (getCurrentPages().pop() !== pageVm) return
+    }
+    backOrHome()
+  }, 900)
+  if (pageVm) pageVm._guardBackTimer = timer
   return false
 }
 

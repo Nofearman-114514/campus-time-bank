@@ -602,7 +602,7 @@ const catMap = categories.reduce((m, c) => (m[c._id] = c, m), {})
  * 广职院校内地点表（演示数据用）
  * ------------------------------------------------------------------
  * ★ 坐标基准：1 栋（山下男生宿舍）北纬 23°0'13"、东经 112°49'6"
- *   → 纬度 23.003611、经度 112.818333（换算：23 + 13/3600、112 + 49/60 + 6/3600）。
+ *   → 纬度 23.001079、经度 112.823601（与 utils/campus.js 的 CENTER / dorm1 一致）。
  *   其余地点按「山下（南）/ 中区 / 山上（北）」的相对关系推出，校园跨度约 600 米。
  *   ⚠️ 若山上与山下的实际方位与此相反，只需调整本表的 lng/lat ——
  *   技能数据是通过下面的 DEMO_SKILL_LOCS 自动挂上去的，会跟着一起变。
@@ -1167,7 +1167,13 @@ function withRole(o) {
 const handlers = {
 
   /* ================= login ================= */
-  'login.login': () => ({ user: clone(me()), isNew: false, config: clone(config) }),
+  'login.login': () => {
+    // ★ B1：与云端对齐 —— 注销 / 封禁账号不能静默登录（以前 mock 完全不拦截，注销后还能继续操作）
+    const u = me()
+    if (u && u.canceled) fail(403, '该账号已注销，数据不可恢复，无法继续使用。如需帮助请联系管理员')
+    if (u && Number(u.status) === 0) fail(403, '账号已被封禁，如有疑问请联系管理员')
+    return { user: clone(u), isNew: false, config: clone(config) }
+  },
 
   'login.updateProfile': d => {
     /*
@@ -2045,6 +2051,12 @@ const handlers = {
     const c = chats.find(x => x._id === d.chatId)
     if (!c) fail(404, '会话不存在')
     if (c.members.indexOf(OPENID.me) < 0) fail(403, '你不在该会话中')
+    // ★ L2：与云端一致的 clientToken 幂等（弱网重试不重复落库/不重复加未读）
+    const clientToken = String(d.clientToken || '').trim().slice(0, 80)
+    if (clientToken) {
+      const existed = messages.find(m => m.fromId === OPENID.me && m.clientToken === clientToken)
+      if (existed) return { msgId: existed._id, createTime: existed.createTime, duplicate: true }
+    }
     // ★ B52：文本消息清洗零宽字符后再判空（与云端同口径）
     const content = cleanText(d.content)
     if ((d.type || 'text') === 'text' && !content.trim()) fail(400, '消息内容不能为空')
@@ -2056,6 +2068,7 @@ const handlers = {
       fromId: OPENID.me, toId: d.toId, type: d.type || 'text',
       content: content.trim(), read: false, createTime: now()
     }
+    if (clientToken) m.clientToken = clientToken
     messages.push(m)
     c.lastMsg = d.type === 'image' ? '[图片]' : content.trim()
     c.lastMsgType = d.type || 'text'
@@ -2703,6 +2716,9 @@ const handlers = {
       if (k === '_id' || k === 'updateTime') return
       if (data[k] === undefined) data[k] = cur[k]
     })
+    // ★ B13：与云端一致 —— 超时小时数禁止 0 / 小数，至少 1 小时
+    if (!(Number.isInteger(data.orderExpireHours) && data.orderExpireHours >= 1)) fail(400, '订单超时时间需为至少 1 小时的整数')
+    if (!(Number.isInteger(data.confirmExpireHours) && data.confirmExpireHours >= 1)) fail(400, '自动确认时间需为至少 1 小时的整数')
     Object.keys(cur).forEach(k => { if (k !== '_id') delete cur[k] })
     Object.assign(cur, data, { _id: 'global' })
     return { ok: true }
@@ -2781,10 +2797,26 @@ function addCredit(openid, change, reason, reasonText, orderId) {
 }
 
 /**
- * 统一派发入口（由 utils/cloud.js 在 MOCK 模式调用）
- * @param {String} name   云函数名
- * @param {Object} data   { action, ...payload }
+ * 统一派发入口（由 utils/cloud.js 在 MOCK 模式调用）。
+ * @param {String} name 云函数名；@param {Object} data { action, ...payload }
+ * PUBLIC_ACTIONS 与云端对齐：公共读（skill.list/detail/categories/banners、login.getUser、user.home、
+ * message.subConfig）、公开检查（admin.check）与内部账户（account.login/logout/me）不拦注销/封禁账号；
+ * 其余需要登录的业务 action 由下面守卫按 canceled / status=0 拦截。
  */
+const PUBLIC_ACTIONS = {
+  'login.getUser': true,
+  'skill.list': true,
+  'skill.detail': true,
+  'skill.categories': true,
+  'skill.banners': true,
+  'user.home': true,
+  'message.subConfig': true,
+  'admin.check': true,
+  'account.login': true,
+  'account.logout': true,
+  'account.me': true
+}
+
 async function dispatch(name, data) {
   /*
    * ★ 与真实云端 wrap() 对齐：按本次请求的令牌重算身份。
@@ -2811,6 +2843,17 @@ async function dispatch(name, data) {
     const actor = me()
     if (actor && Number(actor.status) === 0) fail(403, '账号已被封禁，如有疑问请联系管理员')
     if (!isMockManager()) fail(403, '无管理员权限')
+  }
+  /*
+   * 与云端 _shared.requireUser / login.requireAccount 对齐：已注销/封禁账号只拦需要登录的业务接口；
+   * 公共读、公开检查、内部账户入口放行（否则离线注销后连广场都 403）；login.login 在 handler 里给区分文案。
+   */
+  if (key !== 'login.login' && !PUBLIC_ACTIONS[key]) {
+    const actor = me()
+    if (actor) {
+      if (actor.canceled) fail(403, '该账号已注销，数据不可恢复，无法继续使用。如需帮助请联系管理员')
+      if (Number(actor.status) === 0) fail(403, '账号已被封禁，如有疑问请联系管理员')
+    }
   }
   // 模拟网络延迟，便于观察 loading 态
   await new Promise(r => setTimeout(r, 120 + Math.floor(Math.random() * 180)))

@@ -328,7 +328,8 @@ campus-time-bank/
   type: String,                 // 'text' | 'image' | 'system'
   content: String,              // 文本内容 或 图片 fileID
   read: Boolean,
-  createTime: Date
+  createTime: Date,
+  clientToken: String           // 可选：★ L2 发送幂等键（仅带 token 的消息写入）
 }
 ```
 
@@ -461,7 +462,7 @@ campus-time-bank/
 |---|---|---|
 | `list` | `{ page=1, size=10, categoryId, keyword, type, sort='new'\|'hot'\|'near'\|'priceAsc'\|'priceDesc', longitude, latitude, radius=3000, onlyVerified, authorId }` | `{ list: [Skill], total, hasMore }` — ★ `sort='near'` 但未传经纬度时**静默降级**为 `createTime desc`（不报错、不返空），此时列表项无 `distance` 字段，前端按 `item.distance ?? ''` 渲染。★ **封禁作者（`users.status=0`）的技能不会出现在列表**（按 users 实时过滤，解封后自动恢复；B07）。★ **关键词（B50/B53）**：`trim()` 后按空白分词，最多取 3 个词，词间 AND；每个词对 `title/desc/tags/categoryName` 做**大小写不敏感的字面包含**匹配 —— 正则元字符 `.*+?^${}()|[]\` 一律先转义（搜 `(`, `*`, `.*`, `吉他|摄影` 不再 500/通配/OR）；mock 已对齐同一分词与字面匹配口径 |
 | `detail` | `{ id }` | `{ skill, author, isOwner, isCollected }` — 同时 `viewCount + 1`。★ `author` = 公开字段（滤掉 `phone/studentNo/authImages`）**并附带 `stats`**（`avgRating/reviewCount/serveCount/buyCount` 四个字段保证存在，默认 0），详情页作者卡要用它显示评分。`isCollected` 现在**真实反映收藏态**（查 `favorites` 集合；未登录时恒为 `false`）。★ 封禁作者的技能即使拿到直链也返回 409「发布者账号已被封禁，该技能暂不可见」（B07） |
-| `create` | `{ type, title, desc, categoryId, price, duration, images, tags, longitude, latitude, address, locationName, clientToken? }` | `{ id, duplicate? }` — ★ **`longitude`/`latitude` 现在是必填**，且坐标必须落在**校园范围内**（`CAMPUS_CENTER` 为圆心、`CAMPUS_RADIUS` = 1200 米的圆）。不在校内一律 400：「只能发布校内地点。校外的任务一旦出现纠纷或意外，校方无法及时处理」。这是一条**安全策略**，客户端会拦、云端是最后一道防线。★ **发布幂等（B51）**：`clientToken` 由发布页生成、同一次发布尝试（含网络重试）复用；同一作者已用此 token 建过技能时直接返回 `{ id, duplicate:true }`，不重复创建/计数（旧客户端不传保持旧行为）。★ **数值/文本（B52/B56）**：标题/详情/标签先清洗零宽字符（`_shared.cleanText`，保留 emoji 组合用 ZWJ）再判空；`price` 为 1~999 整数；`duration` 为 1~1440 分钟（小数仍按旧行为四舍五入到整数分钟，>1440 返回 400） |
+| `create` | `{ type, title, desc, categoryId, price, duration, images, tags, longitude, latitude, address, locationName, clientToken? }` | `{ id, duplicate? }` — ★ **`longitude`/`latitude` 现在是必填**，且坐标必须落在**校园范围内**（`CAMPUS_CENTER` 为圆心、`CAMPUS_RADIUS` = 700 米的圆；**H1 已统一**为 dorm1 `{lat:23.001079,lng:112.823601}`，与前端 `utils/campus.js` 的 `CENTER/RADIUS` 完全一致，云用例组 0 断言锁死）。不在校内一律 400：「只能发布校内地点。校外的任务一旦出现纠纷或意外，校方无法及时处理」。这是一条**安全策略**，客户端会拦、云端是最后一道防线。★ **发布幂等（B51）**：`clientToken` 由发布页生成、同一次发布尝试（含网络重试）复用；同一作者已用此 token 建过技能时直接返回 `{ id, duplicate:true }`，不重复创建/计数（旧客户端不传保持旧行为）。★ **数值/文本（B52/B56）**：标题/详情/标签先清洗零宽字符（`_shared.cleanText`，保留 emoji 组合用 ZWJ）再判空；`price` 为 1~999 整数；`duration` 为 1~1440 分钟（小数仍按旧行为四舍五入到整数分钟，>1440 返回 400） |
 | `update` | `{ id, ...同上, status? }` | `{ ok: true }` — 与 `create` 同样受校内限制：**传了坐标就必须在校内**（编辑旧任务时不强制补地点，但一旦传了就不许把任务挪到校外）。★ 支持**上下架软切换**：`status` 只接受 `0`（已下架）/ `1`（上架中），且技能当前状态必须是 0 或 1（违规下架 3 / 待审核 4 不能借 update 自行上架，返回 409）；不传 status 则保留原状态。前端「我的发布 → 上架/下架」与「技能详情 → 下架」都走这里，不再误用 `remove` |
 | `remove` | `{ id }` | `{ ok: true }` — 有进行中订单时拒绝 |
 | `collect` | `{ id, collected? }` | `{ collected: Boolean }` — 收藏 / 取消收藏。`collected` 显式传 `true/false` 时按值执行，**缺省则按当前状态取反（toggle）**。约束：未注册 401、缺 id 400、技能不存在 404、**已下架 409**、**发布者被封禁 409**、**收藏自己发布的 400**。幂等：重复收藏不产生第二条、重复取消不报错 |
@@ -525,7 +526,7 @@ await db.runTransaction(async tx => {
 | `conversations` | `{ page, size }` | `{ list: [Chat], total, hasMore }` |
 | `openChat` | `{ toId, orderId? }` | `{ chatId }` — 不存在则创建 |
 | `history` | `{ chatId, page, size }` | `{ list: [Message], hasMore }` — ★ `page=1` 返回**最新**一页：内部按 `createTime desc` 分页查询后**反转为升序**返回，`hasMore` 表示是否还有更早的消息。这样聊天页打开就能看到最新对话，上滑再加载历史 |
-| `send` | `{ chatId, toId, content, type='text' }` | `{ msgId, createTime }` — ★ 文本 `content` 先清洗零宽字符（`U+200B` 等）再判空，只填不可见字符返回 400「消息内容不能为空」；正文首尾空白/零宽字符会被清洗后再落库与写 `lastMsg`（B52） |
+| `send` | `{ chatId, toId, content, type='text', clientToken? }` | `{ msgId, createTime, duplicate? }` — ★ 文本 `content` 先清洗零宽字符（`U+200B` 等）再判空，只填不可见字符返回 400「消息内容不能为空」；正文首尾空白/零宽字符会被清洗后再落库与写 `lastMsg`（B52）。★ **发送幂等（L2）**：带 `clientToken` 时按「发送者 + token」去重，命中已有消息直接返回原 `{ msgId, createTime, duplicate:true }`，不重复落库、不重复加未读；前端 `onSend`/`onSendImage` 每次发送生成一个 token，`cloud.call` 超时重试复用同一 payload |
 | `read` | `{ chatId }` | `{ ok: true }` |
 | `unreadTotal` | 无 | `{ chat, notice }` |
 | `notices` | `{ page, size, type='all' }` | `{ list: [Notice], total, hasMore }` |
@@ -990,3 +991,30 @@ this.watcher && this.watcher.close()
    ```
 5. 中文文案统一、标点用全角；金额只出现在时间币语境，禁止出现「¥ / 元 / 付款」等支付词汇。
 6. 所有 `setData` 前做空值兜底，禁止把 `undefined` 写进 `data`。
+
+---
+
+## 12. ★ v0.6.11 行为修订（B1–B14）
+
+- **B1 注销/封禁**：`login.login` 与 `login` 其它 action 统一先判 `canceled` 再判 `status===0`；注销文案统一「该账号已注销，数据不可恢复，无法继续使用。如需帮助请联系管理员」，不再说「请重新注册」；注销/封禁账号不写 `lastLoginTime`、不能改资料/提认证/报定位；mock `dispatch` 同样拦截并保留业务错误码。
+- **B2 聊天长历史**：`room._render` 默认仍渲染最近 100 条；`onScrollUpper` 成功加载更早历史后 `_renderAll=true` 渲染全部已加载消息，并以原首条可见消息为 `scroll-into-view` 锚点（消息行 `id="msg-<id>"`）。
+- **B3 角标**：`app.refreshTabBadge` 更新页面栈中所有 tabBar 实例；`square/wallet.onShow` 也调用 `refreshTabBadge()`（order/mine 原有）。
+- **B4 发布入口**：`custom-tab-bar.onPublish` 用 `_publishing` 锁覆盖守卫 await 与跳转 complete 窗口。
+- **B5–B7 错误态**：order/list、order/detail、review/create、publish（编辑回填）、notice/list、wallet、credit/detail、appeal、8 个管理端列表页均提供错误态文案 + 「重新加载」；失败时清旧列表/隐藏表单；review/create 与 publish 编辑的 `onSubmit` 额外校验数据已成功加载。
+- **B8 广场同步**：user/skills 的上下架/删除成功后 `emit('skillChange')`（与发布页、技能详情一致）。
+- **B9 navTo**：失败时 tab 页才 `switchTab`；非 tab 页先 `redirectTo` 兜底，仍失败才 toast。
+- **B10 选点页**：确认延时与取消均走 `util.backOrHome()`（单页栈回首页），`_confirming` 在失败/卸载时释放。
+- **B11 管理端定时器**：guard 900ms 返回定时器绑定 pageVm 且校验栈顶；settings 800ms reLaunch 定时器存 `_debugTimer`、onUnload 清理、栈顶校验。
+- **B12 多行文本**：`util.trimMultiline` 保留换行（清不可见字符、统一换行、去行尾空白、3+ 换行压 2、trim）；发布描述、评价内容/回复、订单留言、申诉理由、举报备注、个人简介使用它；云端 `skill.report` 备注改 `cleanText(...).trim()`；单行字段仍 `trimAll`。
+- **B13 超时小时数**：`admin.saveConfig` 与前端设置页要求 `orderExpireHours/confirmExpireHours` 为 ≥1 的整数（400 不落库）；mock 同步；order 运行时 `hoursOf(v, 24/72)` 兜底（历史遗留 0 仍退默认，但不再允许保存 0）。
+- **B14 位置名**：square 监听/解绑 `locationName` 事件并更新首页 `data.locationName`；onRelocate 同步 `globalData.locationName`；app 逆解析成功后补报 `login.updateLocation`（带中文地点名）。
+
+---
+
+## 13. ★ v0.6.12 行为修订（B1–B14 复核补丁）
+
+- **B1 补**：`skill` 的 `update / remove / myList / collect / myFavorites / report` 统一走 `_shared.requireUser()`（注销/封禁 403）；公共读 `list / detail / categories / banners` 保持无需登录。`skill.test.js` 组 16 覆盖注销/封禁与公共读。
+- **B1 反向（mock）**：`dispatch` 仅拦截云端要求登录的 action；`PUBLIC_ACTIONS` = `skill.list/detail/categories/banners`、`login.getUser`、`user.home`、`message.subConfig`、`admin.check`、`account.login/logout/me`；`login.login` 单独按 canceled/封禁给文案。
+- **钱包错误态**：`loadLogs(reset)` 统一维护 `_walletErr.logs` 并即时 `syncLoadError()`（`e.info || e.logs`）；成功 reset 清旧错误；`onTab` 清 `loadError` 与 logs 错误。切筛选失败显示错误态+重试，恢复成功自动退出错误态。
+- **B10**：选点页单页栈（`getCurrentPages().length <= 1`）确认时不写 `pickedLocation`，并在 `onUnload` 兜底清理；正常发布页→选点→返回流程不变。
+- **B13 文案**：管理端设置保存按字段校验 —— 订单超时/自动确认 ≥1 小时整数；注册赠送/最低下单信用分非负整数；云函数校验与运行时 `hoursOf` 不变。

@@ -55,8 +55,6 @@ const U4 = 'openid_demo_u4'
 const U5 = 'openid_demo_u5'
 const U6 = 'openid_demo_u6'
 
-const DEMO_OPENIDS = [U1, U2, U3, U4, U5, U6]
-
 /* ============================ 基础工具 ============================ */
 
 const str = v => (v === undefined || v === null ? '' : String(v).trim())
@@ -491,7 +489,7 @@ const CAT_MAP = SEED_CATEGORIES.reduce((m, c) => (m[c._id] = c, m), {})
  * 广职院校内地点表（演示数据用）
  * ------------------------------------------------------------------
  * ★ 坐标基准：1 栋（山下男生宿舍）北纬 23°0'13"、东经 112°49'6"
- *   → 纬度 23.003611、经度 112.818333（换算：23 + 13/3600、112 + 49/60 + 6/3600）。
+ *   → 纬度 23.001079、经度 112.823601（与前端 utils/campus.js 的 CENTER / dorm1 一致）。
  *   其余地点按「山下（南）/ 中区 / 山上（北）」的相对关系推出，校园跨度约 600 米。
  *   ⚠️ 若山上与山下的实际方位与此相反，只需调整本表的 lng/lat ——
  *   技能数据是通过下面的 DEMO_SKILL_LOCS 自动挂上去的，会跟着一起变。
@@ -742,8 +740,6 @@ const DEMO_ORDERS = [
   mkDemoOrder('demo_order_08', 'TB20250525142009', 'demo_skill_06', U5, U3, 'confirming', 7,
     { acceptTime: daysAgo(6), finishTime: daysAgo(1), remark: '概率论作业思路答疑' })
 ]
-
-const ORDER_MAP = DEMO_ORDERS.reduce((m, o) => (m[o._id] = o, m), {})
 
 /** 演示评价 6 条 */
 const DEMO_REVIEWS = [

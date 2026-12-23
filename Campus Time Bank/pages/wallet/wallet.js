@@ -66,7 +66,9 @@ Page({
     total: 0,
     loading: false,
     loadingMore: false,
-    firstLoaded: false
+    firstLoaded: false,
+    /** ★ B7：info/logs 加载失败时的错误态（不再显示 0 余额 + 「还没有时间币记录」） */
+    loadError: ''
   },
 
   /* ================================================================
@@ -76,6 +78,8 @@ Page({
     // ★ tab 页必须同步自定义 tabBar 选中态
     const app = getApp()
     app.selectTab(this, 2)
+    // ★ B3：切回缓存的钱包页时刷新本页 tabBar 实例的角标
+    app.refreshTabBadge()
     this.loadAll(true)
   },
 
@@ -83,11 +87,30 @@ Page({
    * 数据加载
    * ================================================================ */
   loadAll(reset) {
+    // ★ B7：记录三个接口各自的失败文案；全部/关键接口失败时由 syncLoadError 统一落错误态
+    this._walletErr = { info: '', stats: '', logs: '' }
     return Promise.all([
       this.loadInfo(),
       this.loadStats(),
       this.loadLogs(reset)
-    ])
+    ]).then(() => this.syncLoadError())
+  },
+
+  /** ★ B7：余额或明细失败 → 整页错误态 + 重试（仅统计失败不挡明细，toast 提示） */
+  syncLoadError() {
+    const e = this._walletErr || {}
+    /*
+     * ★ B7 补：e.logs 只在「明细 reset 请求（首载/切筛选/重试）」失败时写入，加载更多失败只 toast；
+     *   因此 e.logs 非空就代表当前列表不可信，直接落错误态（不再要求 list 为空）。
+     */
+    const msg = e.info || e.logs || ''
+    this.setData({ loadError: msg || '' })
+  },
+
+  /** ★ B7：错误态「重新加载」 */
+  onRetry() {
+    this.setData({ loading: true, loadError: '', firstLoaded: false })
+    this.loadAll(true)
   },
 
   /** 余额与累计 */
@@ -107,7 +130,8 @@ Page({
       })
       this.syncCreditFromUser()
     } catch (e) {
-      util.toast(e.message)
+      // ★ B7：不把失败静默吞成 0 余额；记录错误，由 loadAll 统一落错误态
+      if (this._walletErr) this._walletErr.info = (e && (e.message || e.errMsg)) || '余额加载失败，请重试'
     }
   },
 
@@ -178,7 +202,9 @@ Page({
       this.setData({ trend: trend, byCategory: byCategory })
     } catch (e) {
       this.setData({ trend: [], byCategory: [] })
-      util.toast(e.message)
+      if (this._walletErr) this._walletErr.stats = (e && (e.message || e.errMsg)) || '统计加载失败'
+      // 仅图表失败：页面仍可用，只给轻提示；info/logs 失败会走整页错误态
+      util.toast(e.message || '统计加载失败')
     }
   },
 
@@ -189,6 +215,11 @@ Page({
     const seq = (this._logSeq = (this._logSeq || 0) + 1)
     const page = reset ? 1 : this.data.page + 1
     const type = this.data.activeTab
+    // ★ B7 补：reset 请求开始先清掉旧的明细错误，最终成败由本次结果重新写入（不让旧 loadError 挡住新结果）
+    if (reset) {
+      if (this._walletErr) this._walletErr.logs = ''
+      if (this.data.loadError) this.setData({ loadError: '' })
+    }
     this.setData({ loading: true, loadingMore: !reset && this.data.list.length > 0 })
 
     try {
@@ -205,10 +236,26 @@ Page({
         page: page,
         total: (res && res.total) || list.length,
         hasMore: !!(res && res.hasMore)
+      }, () => {
+        // ★ B7 补：reset 成功要同步清掉旧错误并刷新错误态（onTab 直接调 loadLogs 时不再残留旧 loadError）
+        if (reset) {
+          if (this._walletErr) this._walletErr.logs = ''
+          this.syncLoadError()
+        }
       })
     } catch (e) {
       if (seq !== this._logSeq) return
-      util.toast(e.message)
+      const msg = (e && (e.message || e.errMsg)) || '加载失败，请重试'
+      if (reset) {
+        if (this._walletErr) {
+          this._walletErr.logs = msg
+          this.syncLoadError()
+        } else {
+          this.setData({ loadError: msg })
+        }
+      } else {
+        util.toast(msg)
+      }
     } finally {
       if (seq === this._logSeq) this.setData({ loading: false, loadingMore: false, firstLoaded: true })
     }
@@ -220,7 +267,9 @@ Page({
   onTab(e) {
     const key = e.currentTarget.dataset.key || 'all'
     if (key === this.data.activeTab) return
-    this.setData({ activeTab: key, list: [], page: 1, hasMore: true })
+    // ★ B7 补：切换筛选时重置明细错误与错误态（loadLogs 是直接调用、不再经过 loadAll）
+    if (this._walletErr) this._walletErr.logs = ''
+    this.setData({ activeTab: key, list: [], page: 1, hasMore: true, loadError: '' })
     this.loadLogs(true)
   },
 

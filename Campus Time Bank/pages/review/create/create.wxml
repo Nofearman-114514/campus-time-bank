@@ -1,7 +1,27 @@
 <!-- 发表评价 -->
 <view class="page">
 
-  <loading-skeleton wx:if="{{loading}}" type="list" count="{{2}}" />
+  <!-- 缺参（M4）：深链没有 orderId → 明确错误态 + 回首页，不再永久骨架屏 -->
+  <empty
+    wx:if="{{paramError}}"
+    icon="💬"
+    text="缺少订单参数"
+    desc="请从订单列表进入已完成的订单再评价"
+    btn="回首页"
+    bindaction="onGoHome"
+  />
+
+  <loading-skeleton wx:elif="{{loading}}" type="list" count="{{2}}" />
+
+  <!-- ★ B7：订单加载失败 → 错误态 + 重试，不再展示默认 5 星表单允许提交 -->
+  <empty
+    wx:elif="{{loadError}}"
+    icon="📡"
+    text="订单信息加载失败"
+    desc="{{loadError}}"
+    btn="重新加载"
+    bindaction="onRetry"
+  />
 
   <block wx:else>
     <view class="page-body page-body--has-bar">

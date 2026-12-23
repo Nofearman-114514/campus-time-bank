@@ -10,7 +10,7 @@ const constants = require('../../utils/constants')
 const util = require('../../utils/util')
 const envList = require('../../envList')
 
-const VERSION = '0.6.9'
+const VERSION = '0.6.13'
 
 /**
  * 校园服务站完整地址（B41）：页面展示与点击复制共用同一份，避免「显示有 203 室、复制少了 203 室」。
@@ -61,6 +61,14 @@ Page({
   onShow() {
     this.refreshMockState()
     this.refreshPreview()
+  },
+
+  onUnload() {
+    // ★ M2：清理切换预览身份后的延时 redirectTo
+    if (this._navTimer) {
+      clearTimeout(this._navTimer)
+      this._navTimer = null
+    }
   },
 
   refreshMockState() {
@@ -115,18 +123,15 @@ Page({
     }
     util.toastOk('已切换为「' + (hit ? hit.label : value) + '」')
     /*
-     * ★ 用 redirectTo，**不能用 reLaunch**。
-     *
-     *   reLaunch 会清空整个页面栈 —— 切换后栈里只剩本页，
-     *   手机的返回键就没有上一页可回，直接**退出小程序回到桌面**。
-     *   而用户只是在本页切了个预览，返回键理应还能回到「我的」。
-     *
-     *   redirectTo 只替换当前页、保留后面的栈：
-     *   本页被重建（onLoad 重跑，界面按新角色刷新），
-     *   返回时「我的」页 onShow 也会重新查一次角色，
-     *   所以两边都拿到新身份。
+     * 用 redirectTo，不能用 reLaunch：reLaunch 会清空页面栈，切预览后按返回键直接退出小程序。
+     * redirectTo 只替换当前页，返回时「我的」页 onShow 会重新查角色，两边都能刷新身份。
+     * 定时器存实例并在 onUnload 清理，避免提前离开后误把别的页面重定向成 about。
      */
-    setTimeout(() => wx.redirectTo({ url: '/pages/about/about' }), 600)
+    this._navTimer = setTimeout(() => {
+      this._navTimer = null
+      if (getCurrentPages().pop() !== this) return
+      wx.redirectTo({ url: '/pages/about/about' })
+    }, 600)
   },
 
   /* ================================================================

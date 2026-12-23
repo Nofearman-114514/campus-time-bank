@@ -99,6 +99,14 @@ Page({
     this._shownOnce = true
   },
 
+  onUnload() {
+    // ★ M2：清理成功后延时返回定时器，用户提前返回后不再多退/切走一层
+    if (this._navTimer) {
+      clearTimeout(this._navTimer)
+      this._navTimer = null
+    }
+  },
+
   /* ================================================================
    * 数据加载
    * ================================================================ */
@@ -267,7 +275,10 @@ Page({
       util.hideLoading()
       util.toastOk('已下架')
       getApp().emit('skillChange', { id: this.data.id })
-      setTimeout(() => {
+      // ★ M2：存实例并校验仍停留在本页（以前只判栈长：用户已返回上一页后仍会再退一层/被切去广场）
+      this._navTimer = setTimeout(() => {
+        this._navTimer = null
+        if (getCurrentPages().pop() !== this) return
         if (getCurrentPages().length > 1) wx.navigateBack({ delta: 1 })
         else wx.switchTab({ url: '/pages/square/square' })
       }, 800)
@@ -348,10 +359,6 @@ Page({
     } finally {
       this.setData({ collecting: false })
     }
-  },
-
-  onRetry() {
-    this.loadDetail()
   },
 
   onGoSquare() {

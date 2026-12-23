@@ -136,14 +136,11 @@ App({
     this.globalData.safeBottom = safeBottom
   },
 
-  /* ================================================================
-   * 登录
-   * ================================================================ */
+  /* ============================ 登录 ============================ */
   /**
-   * 登录（并发合并：同时多次调用只会真正请求一次）
+   * 登录（默认合并并发调用）。fresh=true 用于写操作后：不复用写前发起的在途任务。
    * @param {Boolean} force 强制重新拉取
-   * @param {Boolean} fresh 写后强制最新（★ N-03）：不复用写前发起的在途任务；
-   *                        若已有在途任务，先等它结束，再发一次新的 login。
+   * @param {Boolean} fresh 写后强制最新
    * @returns {Promise<Object>} user
    */
   login(force, fresh) {
@@ -153,12 +150,9 @@ App({
     //   app.onShow 与页面 onShow 几乎同时触发 refreshUser 时只发一次 login。
     if (g._loginTask && !fresh) return g._loginTask
     /*
-     * ★ N-03：写操作（改资料/提交认证/撤回认证）完成后必须拿写后的最新 user：
-     *   · 普通调用仍在途合并（上面的 !fresh return）；
-     *   · fresh=true 时**直接新发请求、不再 await 旧任务**（旧任务可能拖到超时，串行等会让保存/提交按钮多等一倍）；
-     *   · 每次 login 带递增代次 _loginGen；旧任务回来发现自己已被 fresh 取代时，
-     *     **不写 userInfo/openid/role/isAdmin/isDebugger/config、不 emit、也不清 _loginTask**，
-     *     从根上避免「旧快照覆盖本地已确认状态」。
+     * 写操作后 fresh=true：先等旧任务结束再发新 login；每次登录带递增 _loginGen。
+     * 旧任务返回时若代次已过期，不写任何全局状态、不 emit、也不清 _loginTask，
+     * 避免旧快照覆盖写后已确认的 userInfo/role/config。
      */
     const gen = (this._loginGen || 0) + 1
     this._loginGen = gen
@@ -311,6 +305,14 @@ App({
             if (r && r.shortName) {
               g.locationName = r.shortName
               this.emit('locationName', r.shortName)
+              // ★ B14：中文地点名拿到后补报一次给服务端（首次上报时它通常还没解析出来）
+              try {
+                api.login.updateLocation({
+                  longitude: loc.longitude,
+                  latitude: loc.latitude,
+                  locationName: r.shortName
+                }).catch(() => {})
+              } catch (e) { /* ignore */ }
             }
           }).catch(() => {})
         }
@@ -387,11 +389,18 @@ App({
         ])
         const todo = counts ? (counts.waiting || 0) + (counts.confirming || 0) : 0
         const msg = unread ? (unread.chat || 0) + (unread.notice || 0) : 0
+        /*
+         * ★ B3：更新页面栈里**所有** tab 页各自的 tabBar 实例，而不是只写栈顶那一个。
+         *   square / wallet 的 onShow 只做 selectTab 同步高亮；如果只更新「我的」的 tabBar，
+         *   切回缓存的广场/钱包时，它们自己的 tabBar 实例仍显示旧角标。
+         */
         const pages = getCurrentPages()
-        const cur = pages[pages.length - 1]
-        if (cur && typeof cur.getTabBar === 'function' && cur.getTabBar()) {
-          cur.getTabBar().setData({ badge: { 1: todo, 3: msg > 99 ? 99 : msg } })
-        }
+        const badge = { 1: todo, 3: msg > 99 ? 99 : msg }
+        pages.forEach(p => {
+          if (p && typeof p.getTabBar === 'function' && p.getTabBar()) {
+            p.getTabBar().setData({ badge: badge })
+          }
+        })
         return { counts: counts || null, unread: unread || null }
       } catch (e) {
         return null

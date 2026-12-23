@@ -983,4 +983,53 @@ module.exports = async function (t) {
   r = await t.call('skill', 'o_buy', 'create', { ...LOC, title: '小数时长', desc: '正常描述', categoryId: 'c1', price: 1, duration: 45.6 })
   t.eq(r.code, 0, 'duration=45.6 仍按旧行为接受')
   t.eq(t.store().skills.find(s => s._id === r.data.id).duration, 46, 'duration=45.6 四舍五入为 46')
+
+  /* ==================================================================
+   * 组 16 · ★ B1：注销/封禁账号调 skill 写/我的接口 → 403；公共读仍可用
+   * ================================================================== */
+  t.group('组 16 · ★ B1：注销/封禁账号调 skill 写/我的接口 → 403；公共读仍可用')
+
+  t.seed()
+  let cr = await t.call('user', 'o_sel', 'cancel', {})
+  t.eq(cr.code, 0, '前置：o_sel 注销成功')
+  let rr = await t.call('skill', 'o_sel', 'myList', {})
+  t.eq(rr.code, 403, '★ 注销后 myList → 403')
+  t.ok(/已注销/.test(rr.msg || ''), 'myList 403 文案为已注销', rr.msg)
+  rr = await t.call('skill', 'o_sel', 'update', { id: 'sk1', title: '注销后改名' })
+  t.eq(rr.code, 403, '★ 注销后 update → 403')
+  t.eq(t.store().skills.find(s => s._id === 'sk1').title, '吉他入门一对一', 'update 被拒后技能标题未被改动')
+  rr = await t.call('skill', 'o_sel', 'remove', { id: 'sk1' })
+  t.eq(rr.code, 403, '★ 注销后 remove → 403')
+  t.ok(!!t.store().skills.find(s => s._id === 'sk1'), 'remove 被拒后技能仍在')
+
+  t.seed()
+  await t.call('user', 'o_buy', 'cancel', {})
+  rr = await t.call('skill', 'o_buy', 'collect', { id: 'sk1', collected: true })
+  t.eq(rr.code, 403, '★ 注销后 collect → 403')
+  t.eq((t.store().favorites || []).length, 0, 'collect 被拒后没有写入收藏')
+  rr = await t.call('skill', 'o_buy', 'myFavorites', {})
+  t.eq(rr.code, 403, '★ 注销后 myFavorites → 403')
+  rr = await t.call('skill', 'o_buy', 'report', { targetType: 'skill', targetId: 'sk1', reason: '虚假信息 / 与描述不符' })
+  t.eq(rr.code, 403, '★ 注销后 report → 403')
+  t.eq((t.store().reports || []).length, 0, 'report 被拒后没有写入举报')
+  rr = await t.call('skill', 'o_buy', 'create', { ...LOC, title: '注销后发布', desc: '描述', categoryId: 'c2', price: 1, duration: 60 })
+  t.eq(rr.code, 403, '注销后 create → 403（requireVerified 已拦）')
+
+  t.seed()
+  t.user('o_sel').status = 0
+  rr = await t.call('skill', 'o_sel', 'update', { id: 'sk1', title: '封禁后改名' })
+  t.eq(rr.code, 403, '★ 封禁账号 update → 403')
+  t.eq(t.store().skills.find(s => s._id === 'sk1').title, '吉他入门一对一', '封禁账号 update 被拒后标题未被改动')
+  rr = await t.call('skill', 'o_sel', 'myList', {})
+  t.eq(rr.code, 403, '★ 封禁账号 myList → 403')
+
+  // 公共读：注销后仍应返回 code 0（mock 的 dispatch 也应放行这些）
+  t.seed()
+  await t.call('user', 'o_buy', 'cancel', {})
+  rr = await t.call('skill', 'o_buy', 'list', {})
+  t.eq(rr.code, 0, '★ 注销后公共读 skill.list 仍成功')
+  t.eq(rr.data.list.some(x => x._id === 'sk1'), true, '注销后 skill.list 仍返回上架技能')
+  t.eq((await t.call('skill', 'o_buy', 'detail', { id: 'sk1' })).code, 0, '★ 注销后公共读 skill.detail 仍成功')
+  t.eq((await t.call('skill', 'o_buy', 'categories', {})).code, 0, '注销后 categories 仍成功')
+  t.eq((await t.call('skill', 'o_buy', 'banners', {})).code, 0, '注销后 banners 仍成功')
 }

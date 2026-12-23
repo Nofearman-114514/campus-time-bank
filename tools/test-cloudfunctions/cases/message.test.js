@@ -290,6 +290,20 @@ module.exports = async function (t) {
   t.eq(badType.code, 400, '★ 非法 type 被拒（§3.9 只定义了 text/image/system）')
   t.eq(t.store().messages[t.store().messages.length - 1].type !== 'video', true, '★ 非法 type 没有落库（修复前会原样写入）')
 
+  // ★ L2：message.send 幂等键 —— 首次成功但响应超时后自动重试，不应重复落库/重复加未读
+  const beforeToken = t.store().messages.length
+  r = await t.call('message', 'o_buy', 'send', { chatId: 'c1', content: '幂等消息', clientToken: 'tok_msg_1' })
+  t.eq(r.code, 0, '带 clientToken 首次发送成功')
+  const firstTokenMsgId = r.data.msgId
+  t.eq(t.store().messages.length, beforeToken + 1, '首次带 token 写入 1 条')
+  const unreadAfterFirst = chat('c1').unread.o_sel
+  const rToken = await t.call('message', 'o_buy', 'send', { chatId: 'c1', content: '幂等消息', clientToken: 'tok_msg_1' })
+  t.eq(rToken.code, 0, '同 clientToken 重试仍返回成功')
+  t.eq(rToken.data.msgId, firstTokenMsgId, '★ 重试返回同一 msgId（不重复落库）')
+  t.eq(t.store().messages.length, beforeToken + 1, '★ 消息没有多写一条')
+  t.eq(chat('c1').unread.o_sel, unreadAfterFirst, '★ 接收方未读数没有被重复 +1')
+  t.eq(t.store().messages[beforeToken].clientToken, 'tok_msg_1', 'clientToken 落库')
+
   /* ==================================================================
    * 组 25：read
    * ================================================================== */

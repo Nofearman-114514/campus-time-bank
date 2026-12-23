@@ -11,16 +11,6 @@ const api = require('../../../utils/api')
 const util = require('../../../utils/util')
 const constants = require('../../../utils/constants')
 
-/** 各状态对应的语义色（用于注释与 wxml 的 class 对应关系；渐变在 wxss 里按同一套 token 定义） */
-const STATUS_BG = {
-  waiting: 'var(--c-warn)',
-  ongoing: 'var(--c-info)',
-  confirming: 'var(--c-accent)',
-  finished: 'var(--c-success)',
-  canceled: 'var(--c-t3)',
-  closed: 'var(--c-t3)'
-}
-
 const DURATION_TEXT = {
   30: '30 分钟', 60: '1 小时', 90: '1.5 小时', 120: '2 小时',
   150: '2.5 小时', 180: '3 小时', 240: '4 小时'
@@ -38,6 +28,10 @@ Page({
   data: {
     orderId: '',
     loading: true,
+    /** ★ M4：深链缺 orderId 时的缺参错误态（显示错误页 + 回首页，不永久骨架屏） */
+    paramError: false,
+    /** ★ B6：订单加载失败时的错误态（显示错误页 + 重试，不再渲染空白详情） */
+    loadError: '',
     order: {},
     role: 'buyer',
     statusKey: 'closed',
@@ -77,8 +71,9 @@ Page({
   onLoad(options) {
     const orderId = (options && options.orderId) || ''
     if (!orderId) {
+      // ★ M4：单页栈时 wx.navigateBack 会失败，不能把 loading 留在 true；改为错误态 + 回首页按钮
+      this.setData({ loading: false, paramError: true })
       util.toast('缺少订单参数')
-      setTimeout(() => wx.navigateBack(), 800)
       return
     }
     this.setData({ orderId })
@@ -93,28 +88,45 @@ Page({
 
   onUnload() {
     this.clearTimer()
+    // ★ M2：清理成功后/跳转用的延时定时器
+    if (this._navTimer) {
+      clearTimeout(this._navTimer)
+      this._navTimer = null
+    }
   },
 
   onHide() {
     this.clearTimer()
   },
 
+  /** ★ M4：缺参错误态「回首页」 */
+  onGoHome() {
+    util.goHome()
+  },
+
   /* ================================================================
    * 数据加载与派生
    * ================================================================ */
   async loadDetail(silent) {
-    if (!silent) this.setData({ loading: true })
+    if (!silent) this.setData({ loading: true, loadError: '' })
     try {
       const res = await api.order.detail({ orderId: this.data.orderId })
       const order = (res && res.order) || {}
       const role = (res && res.role) || order.role || 'buyer'
       this.applyOrder(order, role)
-      if (!silent) this.setData({ loading: false })
+      if (!silent) this.setData({ loading: false, loadError: '' })
+      else if (this.data.loadError) this.setData({ loadError: '' })
     } catch (e) {
-      // 静默刷新失败时不再打扰用户，但首屏必须收掉骨架屏
+      // 静默刷新失败时保留旧数据不打扰用户；首屏/重试失败 → 明确错误态 + 重试
       this.setData({ loading: false })
-      if (!silent) util.toast(e.message)
+      if (!silent) this.setData({ loadError: (e && (e.message || e.errMsg)) || '加载失败，请重试' })
     }
+  },
+
+  /** ★ B6：错误态「重新加载」 */
+  onRetry() {
+    this.setData({ loading: true, loadError: '' })
+    this.loadDetail()
   },
 
   /** 把订单数据派生为页面所需的一切展示字段 */
@@ -237,7 +249,8 @@ Page({
   /** 时间币流水说明：把「冻结 → 解冻 / 结算」讲清楚（答辩要点） */
   buildCoinFlow(o, role) {
     const amount = o.amount || 0
-    const isBuyer = role !== 'seller'
+    // ★ L5：以前 role !== 'seller' 会把管理员（role==='admin'）也当成买家文案
+    const isBuyer = role === 'buyer'
     const isNeedOrder = !!(o.skillSnapshot && o.skillSnapshot.type === 'need')
     const flow = [{
       icon: '🔒',
@@ -275,7 +288,9 @@ Page({
       title: '说明',
       text: isBuyer
         ? '时间币不可充值、不可提现，只能通过提供服务赚取'
-        : '时间币不可充值、不可提现，服务完成后自动到账'
+        : (role === 'seller'
+          ? '时间币不可充值、不可提现，服务完成后自动到账'
+          : '时间币不可充值、不可提现，仅在买家确认完成后由买家结算给服务者')
     })
     return flow
   },
@@ -307,11 +322,13 @@ Page({
         a.push({ key: 'chat', text: '联系 TA', type: 'ghost' })
         a.push({ key: 'confirm', text: '确认完成', type: 'primary' })
       } else {
-        a.push({ key: 'chat', text: '催一下', type: 'gray' })
+        // ★ M3：「催一下」不再只是打开聊天 —— 带预填提醒文案进聊天室（由用户确认后发送）
+        a.push({ key: 'urge', text: '催一下', type: 'gray' })
       }
     } else if (st === 'finished') {
       if (!rated) a.push({ key: 'review', text: '去评价', type: 'accent' })
-      else a.push({ key: 'chat', text: '再约一次', type: 'gray' })
+      // ★ M3：「再约一次」买家 → 跳技能详情重新预约；卖家 → 带预填文案进聊天（自己的技能不能预约）
+      else a.push({ key: 'rebook', text: '再约一次', type: 'gray' })
     } else {
       a.push({ key: 'chat', text: '联系 TA', type: 'gray' })
     }
@@ -389,6 +406,8 @@ Page({
       case 'finish': return this.actFinish(item)
       case 'confirm': return this.actConfirm(item)
       case 'chat': return this.actChat(item)
+      case 'urge': return this.actUrge(item)
+      case 'rebook': return this.actRebook(item)
       case 'review': return this.actReview(item)
       default: return null
     }
@@ -436,7 +455,7 @@ Page({
     await this.run(() => api.order.confirm({ orderId: item._id }), '已确认，时间币已结算')
   },
 
-  async actChat(item) {
+  async actChat(item, draft) {
     const toId = this.data.counterpartId
     if (!toId) return util.toast('找不到对方信息')
     const cp = this.data.counterpart || {}
@@ -452,11 +471,27 @@ Page({
         + `&name=${encodeURIComponent(cp.nickName || '')}`
         + `&avatar=${encodeURIComponent(cp.avatarUrl || '')}`
         + `&orderId=${item._id}`
+        + (draft ? `&draft=${encodeURIComponent(draft)}` : '')
       wx.navigateTo({ url, fail: () => util.toast('聊天页暂不可用') })
     } catch (e) {
       util.hideLoading()
       util.toast(e.message)
     }
+  },
+
+  /** ★ M3：「催一下」——打开聊天并预填提醒买家确认完成的文案 */
+  actUrge(item) {
+    return this.actChat(item, '方便的时候麻烦确认一下完成呀，谢谢～')
+  },
+
+  /** ★ M3：「再约一次」——买家跳技能详情重新预约；卖家（自己的技能不可预约）带预填文案去聊天 */
+  actRebook(item) {
+    const skillId = (item && item.skillId) || (this.data.order && this.data.order.skillId) || ''
+    if (this.data.role === 'buyer' && skillId) {
+      util.navTo(`/pages/skill/detail/detail?id=${skillId}`)
+      return
+    }
+    return this.actChat(item, '下次还想约你，方便再约一次吗～')
   },
 
   actReview() {

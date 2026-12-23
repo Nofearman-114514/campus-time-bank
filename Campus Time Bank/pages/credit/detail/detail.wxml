@@ -69,7 +69,7 @@
     <text class="sec-title__text">信用分明细</text>
   </view>
 
-  <view wx:if="{{list.length}}" class="card logs">
+  <view wx:if="{{list.length && !loadError}}" class="card logs">
     <view
       wx:for="{{list}}"
       wx:key="_id"
@@ -90,6 +90,16 @@
   <view wx:elif="{{!firstLoaded}}" class="card">
     <view wx:for="{{[1,2,3]}}" wx:key="*this" class="sk log-sk"></view>
   </view>
+
+  <!-- ★ B7：明细加载失败 → 错误态 + 重试，不再误显示「还没有信用分变动」 -->
+  <empty
+    wx:elif="{{loadError}}"
+    icon="📡"
+    text="信用分记录加载失败"
+    desc="{{loadError}}"
+    btn="重新加载"
+    bindaction="onRetry"
+  />
 
   <empty
     wx:else

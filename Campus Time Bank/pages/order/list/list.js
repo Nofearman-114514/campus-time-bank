@@ -37,7 +37,9 @@ Page({
     loading: true,
     loadingMore: false,
     counts: { waiting: 0, ongoing: 0, confirming: 0, finished: 0, canceled: 0 },
-    todo: 0
+    todo: 0,
+    /** ★ B5：首次/切换筛选加载失败时的错误文案（与「暂无订单」空态区分，带重试） */
+    loadError: ''
   },
 
   onLoad() {
@@ -95,7 +97,11 @@ Page({
     const status = this.data.status
     const page = reset ? 1 : this.data.page + 1
     // silent：原地刷新，不闪骨架屏（用于操作成功后的即时刷新）
-    this.setData(reset ? { loading: !silent, loadingMore: false } : { loadingMore: !silent })
+    // ★ B5：用户主动切换角色/筛选（reset 且非 silent）时先清空旧列表与错误态，
+    //   避免「切到我接的单失败后仍显示买家旧订单」。
+    this.setData(reset
+      ? Object.assign({ loading: !silent, loadingMore: false }, silent ? {} : { list: [], total: 0, hasMore: false, loadError: '' })
+      : { loadingMore: !silent })
 
     try {
       const res = await api.order.list({
@@ -112,15 +118,26 @@ Page({
         page,
         total: (res && res.total) || list.length,
         hasMore: !!(res && res.hasMore),
+        loadError: '',
         loading: false,
         loadingMore: false
       })
     } catch (e) {
       if (seq !== this._listSeq) return
       this.setData({ loading: false, loadingMore: false })
-      // ★ M-02：静默刷新（onShow / 下拉）失败保留旧列表且不弹错；首次加载/重试（非 silent）才 toast
-      if (!silent) util.toast((e && (e.message || e.errMsg)) || '加载失败，请重试')
+      if (silent) return
+      const msg = (e && (e.message || e.errMsg)) || '加载失败，请重试'
+      // ★ B5：首次加载 / 切换筛选失败 → 错误态 + 重试；加载更多失败保留列表并 toast
+      if (reset) this.setData({ loadError: msg })
+      else util.toast(msg)
     }
+  },
+
+  /** ★ B5：错误态「重新加载」 */
+  onRetry() {
+    this.setData({ loading: true, loadError: '' })
+    this.loadList(true)
+    this.loadCounts()
   },
 
   /** 刷新列表（保留当前筛选）；silent=true 时原地刷新不闪骨架屏 */
@@ -166,7 +183,7 @@ Page({
     util.navTo(`/pages/order/detail/detail?orderId=${item._id}`)
   },
 
-  /** 统一入口：order-card 抛出的 action ∈ accept|reject|cancel|finish|confirm|chat|review */
+  /** 统一入口：order-card 抛出的 action ∈ accept|reject|cancel|finish|confirm|chat|urge|rebook|review */
   async onAction(e) {
     const detail = e.detail || {}
     const action = detail.action
@@ -184,6 +201,8 @@ Page({
         case 'finish': await this.actFinish(item); break
         case 'confirm': await this.actConfirm(item); break
         case 'chat': await this.actChat(item); break
+        case 'urge': await this.actUrge(item); break
+        case 'rebook': await this.actRebook(item); break
         case 'review':
           util.navTo(`/pages/review/create/create?orderId=${item._id}`)
           break
@@ -246,8 +265,8 @@ Page({
     await this.run(() => api.order.confirm({ orderId: item._id }), '已确认，时间币已结算')
   },
 
-  /** 联系对方：openChat 拿 chatId 再进聊天室 */
-  async actChat(item) {
+  /** 联系对方：openChat 拿 chatId 再进聊天室；draft 可选（预填输入框文案，不自动发送） */
+  async actChat(item, draft) {
     const openid = getApp().globalData.openid || ''
     const toId = item.counterpartId ||
       (item.role === 'seller' ? item.buyerId : item.sellerId) ||
@@ -265,11 +284,28 @@ Page({
         + `&name=${encodeURIComponent(cp.nickName || '')}`
         + `&avatar=${encodeURIComponent(cp.avatarUrl || '')}`
         + `&orderId=${item._id}`
+        + (draft ? `&draft=${encodeURIComponent(draft)}` : '')
       wx.navigateTo({ url, fail: () => util.toast('聊天页暂不可用') })
     } catch (e) {
       util.hideLoading()
       util.toast(e.message)
     }
+  },
+
+  /** ★ M3：「催一下」——打开聊天并预填提醒买家确认完成的文案 */
+  async actUrge(item) {
+    await this.actChat(item, '方便的时候麻烦确认一下完成呀，谢谢～')
+  },
+
+  /** ★ M3：「再约一次」——买家跳技能详情重新预约；卖家（自己的技能不可预约）带预填文案去聊天 */
+  async actRebook(item) {
+    const role = item.role || this.data.role || 'buyer'
+    const skillId = item.skillId || ''
+    if (role === 'buyer' && skillId) {
+      util.navTo(`/pages/skill/detail/detail?id=${skillId}`)
+      return
+    }
+    await this.actChat(item, '下次还想约你，方便再约一次吗～')
   },
 
   /**

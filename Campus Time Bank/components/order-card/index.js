@@ -1,11 +1,8 @@
 /**
  * 订单卡片
- * ------------------------------------------------------------------
  * <order-card item="{{item}}" bindcard="onCard" bindaction="onAction" />
- * item 需带 role 字段（'buyer' | 'seller'），order.list / order.detail 会返回。
- * action 事件 detail：{ action, item }
- *   action ∈ accept | reject | cancel | finish | confirm | chat | review | detail
- * ------------------------------------------------------------------
+ * item 需带 role（'buyer' | 'seller'）；action 事件 detail：{ action, item }
+ * action ∈ accept | reject | cancel | finish | confirm | chat | urge | rebook | review | detail
  */
 const DURATION_TEXT = {
   30: '30 分钟', 60: '1 小时', 90: '1.5 小时', 120: '2 小时',
@@ -115,11 +112,11 @@ Component({
           a.push({ key: 'chat', text: '联系 TA', type: 'ghost' })
           a.push({ key: 'confirm', text: '确认完成', type: 'primary' })
         } else {
-          a.push({ key: 'chat', text: '催一下', type: 'gray' })
+          a.push({ key: 'urge', text: '催一下', type: 'gray' })
         }
       } else if (st === 'finished') {
         if (!rated) a.push({ key: 'review', text: '去评价', type: 'accent' })
-        else a.push({ key: 'chat', text: '再约一次', type: 'gray' })
+        else a.push({ key: 'rebook', text: '再约一次', type: 'gray' })
       } else {
         a.push({ key: 'chat', text: '联系 TA', type: 'gray' })
       }

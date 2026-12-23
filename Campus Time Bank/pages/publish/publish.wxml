@@ -1,6 +1,19 @@
 <!-- 发布技能 / 求助：整页主题色由 --c-theme 驱动（提供=绿 / 求助=蓝） -->
 <view class="page page--theme" style="{{pageStyle}}">
 
+  <!-- ★ B7：编辑模式回填失败 → 错误态 + 重试；不展示空表单/提交条 -->
+  <view wx:if="{{loadError}}" class="page-body publish-error">
+    <empty
+      icon="📡"
+      text="技能信息加载失败"
+      desc="{{loadError}}"
+      btn="重新加载"
+      bindaction="onRetryEdit"
+    />
+  </view>
+
+  <block wx:else>
+
   <!-- 二分切换 -->
   <view class="seg">
     <view
@@ -213,4 +226,5 @@
       <text class="upload-box__sub">请勿退出页面</text>
     </view>
   </view>
+  </block>
 </view>

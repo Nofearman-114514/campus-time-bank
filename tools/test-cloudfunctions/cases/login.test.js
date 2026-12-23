@@ -501,4 +501,37 @@ module.exports = async function (t) {
   r = await t.call('login', 'o_buy', 'updateProfile', { nickName: family })
   t.eq(r.code, 0, '组合 emoji 昵称（含 ZWJ）可保存')
   t.eq(t.user('o_buy').nickName, family, '★ emoji 组合里的 ZWJ 不被误删（保留 👨‍👩‍👧）')
+
+  /* ==================================================================
+   * 组 11 · ★ B1：注销 / 封禁文案与鉴权（login 自己的 action 也要拦住）
+   * ================================================================== */
+  t.group('组 11 · ★ B1：注销后 login 提示「已注销」而非「封禁」；login 其它 action 也拒绝已注销/已封禁')
+
+  t.seed()
+  let cr = await t.call('user', 'o_buy', 'cancel', {})
+  t.eq(cr.code, 0, 'B1 前置：o_buy 注销成功')
+  let lr = await t.call('login', 'o_buy', 'login', {})
+  t.eq(lr.code, 403, '★ 注销后重新 login → 403')
+  t.ok(/已注销/.test(lr.msg || ''), '★ B1：文案说明「已注销」', lr.msg)
+  t.ok(!/封禁/.test(lr.msg || ''), '★ B1：不再误报「账号已被封禁」', lr.msg)
+  t.ok(!/重新注册/.test(lr.msg || ''), '★ B1：不再给出无法实现的「请重新注册」指引', lr.msg)
+
+  lr = await t.call('login', 'o_buy', 'updateProfile', { nickName: '复活昵称' })
+  t.eq(lr.code, 403, '★ B1：注销后 login.updateProfile → 403（以前 code 0 还能改昵称）')
+  t.ok(/已注销/.test(lr.msg || ''), 'updateProfile 拒绝文案为已注销', lr.msg)
+  t.eq(t.user('o_buy').nickName, '已注销用户', '注销后的昵称未被改写')
+  t.eq((await t.call('login', 'o_buy', 'submitCampusAuth', { realName: '王小明', studentNo: '20230001' })).code, 403, '★ B1：注销后 login.submitCampusAuth → 403')
+  t.eq(t.user('o_buy').authStatus, 0, '注销后的认证状态未被改写')
+  t.eq((await t.call('login', 'o_buy', 'updateLocation', { latitude: 23.001079, longitude: 112.823601 })).code, 403, '★ B1：注销后 login.updateLocation → 403')
+  const sharedRes = await t.call('user', 'o_buy', 'mine', {})
+  t.eq(sharedRes.code, 403, '注销后 user.mine → 403（_shared.requireUser）')
+  t.ok(/已注销/.test(sharedRes.msg || '') && !/重新注册/.test(sharedRes.msg || ''), '★ B1：_shared 的注销文案也统一，不再说「请重新注册」', sharedRes.msg)
+
+  t.seed()
+  t.user('o_buy').status = 0
+  lr = await t.call('login', 'o_buy', 'login', {})
+  t.eq(lr.code, 403, '被封禁账号 login → 403')
+  t.eq(lr.msg, '账号已被封禁，如有疑问请联系管理员', '★ 被封禁（未注销）仍保持「账号已被封禁」文案')
+  t.eq((await t.call('login', 'o_buy', 'updateProfile', { nickName: 'x' })).code, 403, '★ B1：被封禁账号 login.updateProfile → 403')
+  t.eq((await t.call('login', 'o_sel', 'login', {})).code, 0, '正常账号 login 不受影响')
 }

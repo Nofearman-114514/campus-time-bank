@@ -24,15 +24,7 @@ const ORDER_TABS = [
   { key: 'canceled', text: '已取消/关闭' }
 ]
 
-/** 角色 */
-const ORDER_ROLE = { buyer: '我买到的', seller: '我接的单' }
-
 /* ============================ 技能 ============================ */
-const SKILL_TYPE = {
-  offer: { key: 'offer', text: '我能提供', short: '提供', color: 'var(--c-primary)', bg: 'var(--c-primary-l)' },
-  need: { key: 'need', text: '我要求助', short: '求助', color: 'var(--c-info)', bg: 'var(--c-info-l)' }
-}
-
 const SKILL_STATUS = {
   1: { text: '上架中', tone: 'success' },
   0: { text: '已下架', tone: '' },
@@ -167,8 +159,6 @@ module.exports = {
   ORDER_STATUS,
   ORDER_STATUS_LIST,
   ORDER_TABS,
-  ORDER_ROLE,
-  SKILL_TYPE,
   SKILL_STATUS,
   SKILL_SORT,
   DURATION_OPTIONS,

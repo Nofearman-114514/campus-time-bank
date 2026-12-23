@@ -12,7 +12,7 @@
  */
 const fs = require('fs')
 const path = require('path')
-const { createHarness, rawLog, ROOT, fake } = require('./lib/harness')
+const { createHarness, rawLog, ROOT } = require('./lib/harness')
 const { attach } = require('./lib/fixtures')
 const shared = require(path.join(ROOT, 'cloudfunctions', '_shared', 'index.js'))
 
@@ -44,6 +44,12 @@ function selfCheck (t) {
   t.eq(t.fns.order !== undefined && t.fns.wallet !== undefined, true, '两个云函数入口都已 require 成功')
   t.eq(typeof shared.orderLimitOf, 'function', '共享层导出 orderLimitOf（信用等级并发上限的唯一出处）')
   t.eq(shared.orderLimitOf(130), 5, 'orderLimitOf(130) = 5')
+  // ★ H1：前后端校园范围常量必须一致（以前前端 23.001079/112.823601+700、云端 23.003611/112.818333+1200）
+  const frontCampus = require(path.join(ROOT, 'Campus Time Bank', 'utils', 'campus.js'))
+  t.eq(shared.CAMPUS_CENTER.lat, frontCampus.CENTER.lat, 'H1：云端与前端校园中心纬度一致')
+  t.eq(shared.CAMPUS_CENTER.lng, frontCampus.CENTER.lng, 'H1：云端与前端校园中心经度一致')
+  t.eq(shared.CAMPUS_RADIUS, frontCampus.RADIUS, 'H1：云端与前端校园半径一致')
+  t.eq(frontCampus.SPOTS.every(s => shared.isInsideCampus(s.lat, s.lng)), true, 'H1：全部校内常用地点都落在统一后的校园范围内')
 }
 
 async function main () {

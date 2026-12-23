@@ -49,6 +49,8 @@ Page({
     /* ★ F-11：技能加载失败错误态（不再显示「可提交 + 金额 0」的假表单） */
     loadError: false,
     loadErrorText: '',
+    /* ★ M4：深链缺 skillId 时的缺参错误态（不再永久骨架屏/自动 navigateBack 失败） */
+    paramError: false,
     /**
      * 求助帖（skill.type === 'need'）的方向与提供帖相反：
      * 发布者（作者）是买家/出币方；当前用户是帮忙者/服务者/收款方。
@@ -88,8 +90,9 @@ Page({
   onLoad(options) {
     const skillId = (options && options.skillId) || ''
     if (!skillId) {
+      // ★ M4：不自动 navigateBack（页面栈只有 1 层时会失败并永远卡骨架屏）；改为明确错误态 + 回首页
+      this.setData({ loading: false, paramError: true, loadError: false, loadErrorText: '' })
       util.toast('缺少技能参数')
-      setTimeout(() => wx.navigateBack(), 800)
       return
     }
     const app = getApp()
@@ -132,6 +135,14 @@ Page({
       this.refreshBalance()
     }
     this._shownOnce = true
+  },
+
+  onUnload() {
+    // ★ M2：清理下单成功后延时跳转（redirectTo 订单详情 / navigateBack）
+    if (this._navTimer) {
+      clearTimeout(this._navTimer)
+      this._navTimer = null
+    }
   },
 
   /** ★ B27：信用分与下单门槛以服务端最新用户态为准，不能只读 globalData 旧缓存 */
@@ -191,6 +202,11 @@ Page({
   onRetryLoad() {
     this.loadSkill()
     this.refreshBalance()
+  },
+
+  /** ★ M4：缺参错误态「回首页」 */
+  onGoHome() {
+    util.goHome()
   },
 
   /** 余额以钱包为准（可能刚有订单结算） */
@@ -303,7 +319,7 @@ Page({
       try {
         const res = await api.order.create({
           skillId: this.data.skillId,
-          remark: util.trimAll(this.data.remark),
+          remark: util.trimMultiline(this.data.remark),
           expectTime: this.data.expectTimeText,
           contact: util.trimAll(this.data.contact),
           // B43：同一次提交尝试的幂等键；服务端按 buyerId + clientToken 去重
@@ -322,11 +338,14 @@ Page({
         const orderId = (res && res.orderId) || ''
         // 成功：保持锁定直到跳转，不在 finally 里提前解禁（B43）
         navigated = true
-        setTimeout(() => {
+        // ★ M2：定时器存实例 + onUnload 清理 + 回调校验仍在本页（用户提前离开不再被强行 pull 去详情）
+        this._navTimer = setTimeout(() => {
+          this._navTimer = null
+          if (getCurrentPages().pop() !== this) return
           if (orderId) {
             wx.redirectTo({ url: `/pages/order/detail/detail?orderId=${orderId}` })
           } else {
-            wx.navigateBack()
+            wx.navigateBack({ delta: 1, fail: () => util.switchTab('/pages/square/square') })
           }
         }, 600)
       } catch (e) {

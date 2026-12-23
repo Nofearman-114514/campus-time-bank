@@ -45,9 +45,31 @@ Component({
       })
     },
 
-    onPublish() {
+    async onPublish() {
+      /*
+       * ★ B4：防重入锁 —— H2 的 await 守卫与页面跳转都有时间窗口，连点会多次 navigateTo，
+       *   叠出多个发布页（每页各自生成 clientToken，幂等键拦不住跨页重复发布）。
+       *   导航 complete（成功或失败）后释放，返回后可正常再次进入。
+       */
+      if (this._publishing) return
+      this._publishing = true
+      /*
+       * ★ H2：入口先做一次资料 + 校园认证守卫，未认证时不闪进发布页；
+       *   requireUser 会弹「去认证 / 去完善资料」引导，用户取消则留在原页。
+       *   （直接搜索/扫码等深链进入发布页时，publish.onLoad 还有同一道守卫兜底。）
+       */
+      const a = getApp()
+      if (a && typeof a.requireUser === 'function') {
+        try {
+          await a.requireUser({ profile: true, verified: true })
+        } catch (e) {
+          this._publishing = false
+          return
+        }
+      }
       wx.navigateTo({
         url: '/pages/publish/publish',
+        complete: () => { this._publishing = false },
         fail: err => {
           console.warn('[tabbar] 跳转发布页失败', err)
           wx.showToast({ title: '发布页打开失败', icon: 'none' })

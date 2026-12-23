@@ -48,6 +48,14 @@ Page({
     this.refresh().then(() => wx.stopPullDownRefresh())
   },
 
+  onUnload() {
+    // ★ M2：清理注销成功后延时 reLaunch
+    if (this._navTimer) {
+      clearTimeout(this._navTimer)
+      this._navTimer = null
+    }
+  },
+
   /* ================================================================
    * 数据
    * ================================================================ */
@@ -83,10 +91,8 @@ Page({
     }
 
     /*
-     * ★ N-01：只有真的拿到 unread 数据才覆盖未读数 ——
-     *   refreshTabBadge 在未登录/请求失败时返回 null 或 unread:null；
-     *   以前 `(badge && badge.unread) || {}` 会把它写成 0，把原有红点清零（看起来像全部已读）。
-     *   取不到时保留旧值（apply 里也改为缺字段不覆盖 unreadNotice）。
+     * 只有真的拿到 unread 数据才覆盖未读数：refreshTabBadge 未登录/失败时返回 null 或 unread:null，
+     * 不能当成 0 把原有红点清零；取不到时保留旧值。
      */
     const patch = { loading: false, isAdmin: !!isAdmin }
     if (badge && badge.unread) {
@@ -232,7 +238,12 @@ Page({
       try { wx.removeStorageSync('ctb_debug_mode') } catch (e) { /* 忽略 */ }
       try { api.setToken('') } catch (e) { /* 忽略 */ }
       util.toastOk('账号已注销')
-      setTimeout(() => wx.reLaunch({ url: '/pages/square/square' }), 900)
+      // ★ M2：定时器存实例 + onUnload 清理；用户已离开时不再把页面 reLaunch 走
+      this._navTimer = setTimeout(() => {
+        this._navTimer = null
+        if (getCurrentPages().pop() !== this) return
+        wx.reLaunch({ url: '/pages/square/square' })
+      }, 900)
     } catch (e) {
       this._canceling = false
       // 例如「还有进行中的订单」—— 文案来自云端，直接透出

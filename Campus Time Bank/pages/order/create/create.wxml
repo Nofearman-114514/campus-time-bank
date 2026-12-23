@@ -1,7 +1,17 @@
 <!-- 下单确认页 -->
 <view class="page">
 
-  <loading-skeleton wx:if="{{loading}}" type="detail" />
+  <!-- 缺参（M4）：深链没有 skillId → 明确错误态 + 回首页，不再永久骨架屏 -->
+  <empty
+    wx:if="{{paramError}}"
+    icon="🧾"
+    text="缺少技能参数"
+    desc="请从技能广场重新选择要预约的技能"
+    btn="回首页"
+    bindaction="onGoHome"
+  />
+
+  <loading-skeleton wx:elif="{{loading}}" type="detail" />
 
   <!-- 加载失败（F-11）：错误态 + 重试，禁止提交 -->
   <empty

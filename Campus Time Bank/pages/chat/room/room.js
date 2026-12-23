@@ -1,25 +1,12 @@
 /**
- * 聊天室（★ 技术亮点：实时消息监听）
+ * 聊天室（实时消息监听）
  * ==================================================================
- * 实时方案（严格按 ARCHITECTURE.md §9）：
- *   1. 先 api.message.history 拉历史，保证首屏立刻可见
- *   2. 再建立 wx.cloud.database().collection('messages').watch() 实时监听
- *      —— snapshot.docs 与已加载历史按 _id 去重合并（不覆盖已加载的更早历史），
- *         只渲染最近 MAX_MESSAGES 条（B25）
- *   3. onError（断线 / 权限变动）→ 降级为 3 秒轮询 api.message.history
- *
- * ★ MOCK 分支（必须存在的原因）：
- *   envList.MOCK 为 true 时**没有真实云环境**，cloud.initCloud() 会直接跳过，
- *   此时调用 wx.cloud.database() 会抛错（"cloud.init 未调用 / env 未配置"），
- *   watch 根本建立不起来。为了让离线预览也能看到消息「动起来」（答辩彩排、
- *   写论文配图都靠它），MOCK 模式下不走 watch，直接用 setInterval 每 2 秒
- *   轮询 api.message.history 模拟实时下发，并在页面顶部显示「离线演示模式」。
- *
- * ★ 最易错点：连接泄漏
- *   watch() 建立的是长连接，页面销毁时**必须** watcher.close()，
- *   否则每次进出聊天室都会多留一个连接，几十次后小程序直接卡死。
- *   轮询的 setInterval 同理必须 clearInterval。
- *   所以 onUnload 里统一调用 _stopRealtime()。
+ * 实时方案（ARCHITECTURE.md §9）：
+ *   1. 先拉 history 保证首屏可见；再对 messages 集合 watch()，snapshot.docs 与已加载历史按 _id 去重合并
+ *      （不覆盖已加载的更早历史），默认只渲染最近 MAX_MESSAGES 条；
+ *   2. watch 出错（断线/权限变动）→ 降级为 3 秒轮询 history。
+ *   MOCK 模式没有真实云环境，不建 watch，直接用 setInterval 轮询 history 模拟实时下发。
+ * 连接泄漏：onUnload 必须统一调用 _stopRealtime()，关闭 watcher 并 clearInterval。
  * ==================================================================
  */
 const api = require('../../../utils/api')
@@ -71,6 +58,8 @@ function msgKey(m) {
 Page({
   data: {
     chatId: '',
+    /** ★ M4：深链缺 chatId 时的缺参错误态（不再停在可输入的空聊天页） */
+    invalidChat: false,
     toId: '',
     toName: '',
     toAvatar: '',
@@ -113,22 +102,31 @@ Page({
 
     const chatId = safeDecode(opt.chatId)
     if (!chatId) {
+      // ★ M4：缺 chatId 直接进入明确的错误态（隐藏输入栏），不靠 navigateBack 定时器（单页栈会失败）
+      this.setData({ invalidChat: true })
       util.toast('会话不存在')
-      setTimeout(() => wx.navigateBack(), 800)
       return
     }
 
+    // ★ M3：「催一下」等场景可通过 draft 预填输入框文案（不自动发送，由用户确认）
+    const draft = safeDecode(opt.draft)
     this.setData({
       chatId: chatId,
       toId: safeDecode(opt.toId),
       toName: safeDecode(opt.name),
       toAvatar: safeDecode(opt.avatar),
       orderId: safeDecode(opt.orderId),
+      inputText: draft || '',
       mockMode: !!app.globalData.MOCK
     })
 
     // ★ B25：_raw = 已加载的全部消息（升序）；_render 只取最近 MAX_MESSAGES 条展示
     this._raw = []
+    /*
+     * ★ B2：默认只渲染最近 MAX_MESSAGES 条；一旦用户上滑加载过更早历史，
+     *   就把已加载的全部消息都渲染出来（否则 _raw 有 125 条、界面永远只显示后 100 条）。
+     */
+    this._renderAll = false
     this._destroyed = false
     this._scrollViewH = 0
     this._baseRoomH = 0
@@ -213,6 +211,10 @@ Page({
     this._destroyed = true
     this._isVisible = false
     this._pollPaused = false
+    if (this._navTimer) {
+      clearTimeout(this._navTimer)
+      this._navTimer = null
+    }
     this._stopRealtime()
     if (this._onKeyboard) {
       wx.offKeyboardHeightChange(this._onKeyboard)
@@ -226,6 +228,11 @@ Page({
   onReady() {
     this._measureRoomHeight()
     this._measureScrollHeight()
+  },
+
+  /** ★ M4：缺参错误态「回首页」 */
+  onGoHome() {
+    util.goHome()
   },
 
   /* ================================================================
@@ -355,10 +362,8 @@ Page({
       try {
         let addedAll = []
         /*
-         * ★ B25：轮询不能只拿 page=1 就完事 —— 如果两次轮询之间新增超过 20 条，
-         *   只合并最新 20 条会在「已加载历史」和「新消息」之间留下空洞。
-         *   这里从最新一页往前翻，直到这一页碰到已加载消息（overlap）或没有更多；
-         *   平常没有新消息时第一页就 overlap → 只发 1 次请求；最多补 5 页（100 条）。
+         * 轮询补齐：从最新一页往前翻，直到碰到已加载消息（overlap）或没有更多，
+         * 避免两次轮询间新增超过 20 条时在已加载历史与新消息之间留下空洞；最多补 5 页。
          */
         for (let p = 1; p <= 5; p++) {
           const res = await api.message.history({
@@ -442,21 +447,16 @@ Page({
   },
 
   /**
-   * 计算 isMine / 时间分隔 / 滚动锚点。
-   * ★ B25：_raw 保留全部已加载消息，只渲染最近 MAX_MESSAGES 条。
-   * @param {Boolean} keepScroll true=上滑加载更早历史：不把滚动锚点抢回底部
+   * 计算 isMine / 时间分隔 / 滚动锚点。_raw 保留全部已加载消息，只渲染最近 MAX_MESSAGES 条。
+   * @param {Boolean} keepScroll true=上滑加载更早历史：保持当前阅读位置
    * @param {Boolean} forceBottom true=首次加载 / 自己发的消息：必须滚到底
-   *
-   * ★ 新消息自动滚底策略（2026-12-20 补）：
-   *   以前每次轮询/watch 新增都 _render(false) 把 scrollInto 设回 'msg-bottom'，
-   *   用户正在上滑看旧消息时也会被强行拉回底部。现在只有：
-   *     · forceBottom（首屏 / 自己发的消息）
-   *     · 用户当前本来就在底部附近（_nearBottom !== false，由 onScroll 维护）
-   *   才滚到底；否则只更新 messages，并把 scrollInto 设为 ''（不改变当前滚动位置）。
+   * 其余情况仅在 _nearBottom !== false（用户本来就在底部附近）时滚底，否则不改变滚动位置。
    */
-  _render(keepScroll, forceBottom) {
+  _render(keepScroll, forceBottom, anchorId) {
     const myId = this._myId()
-    const source = (this._raw || []).slice(-MAX_MESSAGES)
+    const all = this._raw || []
+    // ★ B2：上滑加载过更早历史后渲染全部已加载消息；默认仍只取最近 MAX_MESSAGES 条
+    const source = this._renderAll ? all : all.slice(-MAX_MESSAGES)
     const rows = []
     let lastTime = 0
 
@@ -480,9 +480,11 @@ Page({
 
     const patch = { messages: rows }
     const shouldScroll = !keepScroll && (!!forceBottom || this._nearBottom !== false)
-    // ★ F-13：不用固定 'msg-bottom' 同值反复赋值（同值可能不再次触发滚动）——
-    //   底部放两个锚点，每次需要滚底时交替赋值；不需要滚底时清空，保持用户当前阅读位置。
-    patch.scrollInto = shouldScroll ? (rows.length ? this._nextBottomAnchor() : '') : ''
+    // 滚底用两个交替锚点，避免同值 scrollInto 不再次触发滚动；不需要滚底时清空。
+    // keepScroll=true（上滑加载更早历史）时用 anchorId 把原第一条可见消息钉在顶部，避免阅读位置被冲走。
+    patch.scrollInto = (keepScroll && anchorId)
+      ? anchorId
+      : (shouldScroll ? (rows.length ? this._nextBottomAnchor() : '') : '')
     this.setData(patch, () => {
       if (shouldScroll) this._nearBottom = true
       this._measureScrollHeight()
@@ -568,12 +570,8 @@ Page({
     }
   },
 
-  /**
-   * 重新测量 scroll-view 高度（★ F-13）：
-   * 现在布局是 `.room-page{height:100vh;overflow:hidden}` + `.msg-scroll{flex:1;min-height:0}`，
-   * 由 flex 精确分配剩余空间（模式提示条/安全区/键盘推起都能自适应），不再用 window 公式硬算。
-   * 保留函数名供键盘/失焦回调调用；真正的高度以 boundingClientRect 为准。
-   */
+  /** 重新测量 scroll-view 高度（保留给键盘/失焦回调调用）。
+   *  布局由 flex 分配剩余空间，高度以 boundingClientRect 为准，不再用 window 公式硬算。 */
   _calcScrollHeight(keyboardH) {
     this._measureScrollHeight()
   },
@@ -602,15 +600,22 @@ Page({
     this.setData({ sending: true })
 
     try {
-      await api.message.send({
+      // ★ L2：每次发送尝试带幂等键（弱网超时重试由 cloud.js 用同一 payload 重发，服务端按 token 去重）
+      const clientToken = 'msg_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10)
+      const payload = {
         chatId: this.data.chatId,
         toId: this.data.toId,
         content: text,
-        type: 'text'
-      })
-      // 发送后立刻清空输入并滚到底
-      this._nearBottom = true
-      this.setData({ inputText: '', scrollInto: (this.data.messages || []).length ? this._nextBottomAnchor() : '' })
+        type: 'text',
+        clientToken: clientToken
+      }
+      const res = await api.message.send(payload)
+      /*
+       * ★ L6：发送成功后用服务端返回的 msgId/createTime 立刻本地追加并上屏，
+       *   不再等 watch 推送或 2s/3s 轮询；后续 watch/轮询/history 回来时 _mergeRaw 按 _id 去重。
+       */
+      this.setData({ inputText: '' })
+      this._appendSentMessage(res, payload)
     } catch (e) {
       util.toast(errText(e, '发送失败，请重试'))
     } finally {
@@ -638,22 +643,46 @@ Page({
         util.hideLoading()
       }
 
-      await api.message.send({
+      // ★ L2/L6：带幂等键发送；成功后立刻本地追加图片消息，不等轮询
+      const clientToken = 'img_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10)
+      const payload = {
         chatId: this.data.chatId,
         toId: this.data.toId,
         content: fileId,
-        type: 'image'
-      })
-      // 发送成功后不需要自己插消息：
-      // 真实环境 watch 会推回来，MOCK 环境下一次轮询（2 秒内）就会出现
-      this._nearBottom = true
-      this.setData({ scrollInto: (this.data.messages || []).length ? this._nextBottomAnchor() : '' })
+        type: 'image',
+        clientToken: clientToken
+      }
+      const res = await api.message.send(payload)
+      this._appendSentMessage(res, payload)
     } catch (e) {
       util.hideLoading()
       util.toast(errText(e, '发送图片失败，请重试'))
     } finally {
       this.setData({ sending: false })
     }
+  },
+
+  /**
+   * ★ L6：把自己刚发送成功的消息立即并入 _raw 并渲染（乐观上屏，但用服务端返回的真实 _id/createTime）。
+   *   之后 watch/轮询/history 带回同一条消息时，_mergeRaw 按 msgKey(_id) 去重，不会出现两条。
+   */
+  _appendSentMessage(res, payload) {
+    const myId = this._myId()
+    const msg = {
+      _id: (res && res.msgId) || ('local_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8)),
+      _openid: myId,
+      chatId: this.data.chatId,
+      fromId: myId,
+      toId: this.data.toId,
+      type: (payload && payload.type) || 'text',
+      content: (payload && payload.content) || '',
+      read: false,
+      createTime: (res && res.createTime) || Date.now()
+    }
+    this._nearBottom = true
+    const added = this._mergeRaw([msg])
+    if (added.length) this._render(false, true)
+    else this.setData({ scrollInto: (this.data.messages || []).length ? this._nextBottomAnchor() : '' })
   },
 
   /** 点击图片放大预览 */
@@ -666,10 +695,7 @@ Page({
   /* ================================================================
    * 已读 / 订单
    * ================================================================ */
-  /**
-   * 节流标记已读：watch 一次快照可能含多条新消息、轮询/推送也可能连着触发；
-   * 800ms 内只打一次 read；页面不可见 / 已销毁时绝不调用（B24）。
-   */
+  /** 节流标记已读：800ms 内只调一次 read；页面不可见/已销毁时不调用。 */
   _maybeMarkRead() {
     if (this._destroyed || !this._isVisible) return
     const now = Date.now()
@@ -699,6 +725,10 @@ Page({
   async onScrollUpper() {
     if (this.data.loading || this.data.loadingMore || !this.data.hasMore) return
     if (this._destroyed) return
+    // ★ B2：记录当前第一条可见消息，加载更早历史后用它做滚动锚点
+    const anchorId = (this.data.messages && this.data.messages.length)
+      ? ('msg-' + this.data.messages[0]._id)
+      : ''
     // scroll-upper 是「到达顶部」时触发，这里再补一层时间节流，避免抖动反复请求
     const now = Date.now()
     if (this._upperLock && now - this._upperLock < 800) return
@@ -707,10 +737,8 @@ Page({
     this.setData({ loadingMore: true })
     try {
       /*
-       * ★ B25：从「已加载条数」反推页号，而不是固定 page+1：
-       *   _raw 是「最新 N 条」的连续前缀（历史 + 实时按 _id 去重合并保证）；
-       *   取 floor(N / PAGE_SIZE) + 1 页正好覆盖 N 之后的一整页；把整页合并去重，
-       *   实时新消息把旧消息挤后也不会重复/跳页，已加载的更早历史也不会丢。
+       * 从「已加载条数」反推页号（floor(N / PAGE_SIZE) + 1），不固定 page+1；整页合并去重，
+       * 这样实时新消息挤后也不会重复或跳页，已加载的更早历史也不会丢。
        */
       const loaded = (this._raw || []).length
       const page = Math.floor(loaded / PAGE_SIZE) + 1
@@ -722,7 +750,11 @@ Page({
       if (this._destroyed) return
       const list = (res && res.list) || []
       const added = this._mergeRaw(list)
-      if (added.length) this._render(true)
+      if (added.length) {
+        // ★ B2：一旦加载过更早历史，就渲染全部已加载消息，而不是继续 slice(-100)
+        this._renderAll = true
+        this._render(true, false, anchorId)
+      }
       this.setData({ hasMore: !!(res && res.hasMore) && list.length > 0 })
     } catch (e) {
       // 翻页失败不打断聊天，静默即可（toast 会盖住输入框）

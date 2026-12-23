@@ -17,6 +17,7 @@
     <block wx:else>
       <view class="ap-tip">近 7 天（168 小时）内被扣的信用分、被违规下架的技能可以申诉。请先点选一条作为本次申诉对象。</view>
       <view wx:if="{{targetsLoading}}" class="ap-empty">正在查找可申诉的处置…</view>
+      <view wx:elif="{{targetsError}}" class="ap-empty">{{targetsError}}<text class="ap-retry" bindtap="onRetryTargets">重新加载</text></view>
       <view wx:elif="{{!targets.length}}" class="ap-empty">暂无可申诉的处置</view>
       <view wx:else class="ap-targets">
         <view
@@ -72,6 +73,7 @@
   <view class="card">
     <view class="sec-title"><text class="sec-title__text">我的申诉</text></view>
     <view wx:if="{{loading}}" class="ap-empty">加载中…</view>
+    <view wx:elif="{{listError}}" class="ap-empty">{{listError}}<text class="ap-retry" bindtap="onRetryList">重新加载</text></view>
     <view wx:elif="{{!list.length}}" class="ap-empty">还没有提交过申诉</view>
     <block wx:else>
       <view class="ap-item" wx:for="{{list}}" wx:key="_id">

@@ -203,21 +203,7 @@ function debounce(fn, wait) {
   }
   return debounced
 }
-function throttle(fn, wait) {
-  let last = 0
-  return function () {
-    const now = Date.now()
-    if (now - last < (wait || 500)) return
-    last = now
-    return fn.apply(this, arguments)
-  }
-}
-function sleep(ms) { return new Promise(r => setTimeout(r, ms)) }
-function deepClone(obj) { return obj === undefined ? obj : JSON.parse(JSON.stringify(obj)) }
-
 /* ============================ 校验 ============================ */
-/** 手机号（中国大陆） */
-function isPhone(v) { return /^1[3-9]\d{9}$/.test(String(v || '')) }
 /** 学号：4~20 位数字或字母 */
 function isStudentNo(v) { return /^[A-Za-z0-9]{4,20}$/.test(String(v || '')) }
 /** 时间币金额：1~999 的整数 */
@@ -235,6 +221,20 @@ function cleanInvisible(v) {
 
 /** 去除首尾空白与连续空格（同时清洗零宽字符；普通空白一律 trim） */
 function trimAll(v) { return cleanInvisible(v).trim().replace(/\s+/g, ' ') }
+/**
+ * ★ B12：多行文本（textarea）专用清洗 —— 保留换行，不把 \n 折叠成空格。
+ *   规则：清不可见字符；统一换行符；去每行行尾空白；连续 3+ 换行压成 2 个（最多留一空行）；整段 trim。
+ *   单行输入（昵称/标题/搜索词等）继续用 trimAll。
+ */
+function trimMultiline(v) {
+  return cleanInvisible(v == null ? '' : v)
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map(line => line.replace(/[ \t\u00a0]+$/g, ''))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
 
 /* ============================ 云存储上传 ============================ */
 /**
@@ -331,13 +331,45 @@ function distanceText(meters) {
 }
 
 /* ============================ 导航 ============================ */
+/** 真正的 tabBar 页面（只有它们能用 switchTab 打开） */
+const TAB_PAGES = ['/pages/square/square', '/pages/order/list/list', '/pages/wallet/wallet', '/pages/mine/mine']
 function navTo(url) {
   if (!url) return
-  wx.navigateTo({ url, fail: () => wx.switchTab({ url }) })
+  /*
+   * navTo 失败兜底：仅 tab 页走 switchTab；非 tab 页改用 redirectTo 替换当前页，仍失败才明确 toast。
+   * （页面栈满时 navigateTo 会失败；对非 tab 页调 switchTab 必然再失败，不能静默。）
+   */
+  const path = String(url).split('?')[0]
+  wx.navigateTo({
+    url,
+    fail: () => {
+      if (TAB_PAGES.indexOf(path) > -1) {
+        wx.switchTab({ url: path, fail: () => wx.showToast({ title: '页面打开失败，请稍后重试', icon: 'none' }) })
+        return
+      }
+      wx.redirectTo({
+        url,
+        fail: () => wx.showToast({ title: '页面打开失败，请稍后重试', icon: 'none' })
+      })
+    }
+  })
 }
-function redirectTo(url) { wx.redirectTo({ url }) }
-function navBack(delta) { wx.navigateBack({ delta: delta || 1 }) }
 function switchTab(url) { wx.switchTab({ url }) }
+/** ★ M4：回到首页（广场 tab）；switchTab 失败时 reLaunch 兜底 */
+function goHome() {
+  wx.switchTab({
+    url: '/pages/square/square',
+    fail: () => wx.reLaunch({ url: '/pages/square/square' })
+  })
+}
+/** ★ M4：返回上一页；页面栈仅 1 层（深链/扫码直达）时回首页，避免 navigateBack 失败卡死 */
+function backOrHome() {
+  if (getCurrentPages().length > 1) {
+    wx.navigateBack({ delta: 1, fail: () => goHome() })
+  } else {
+    goHome()
+  }
+}
 
 /* ============================ 其它 ============================ */
 function copyText(text, tip) {
@@ -346,33 +378,19 @@ function copyText(text, tip) {
     success: () => toast(tip || '已复制')
   })
 }
-function callPhone(phone) {
-  if (!phone) return toast('暂无联系方式')
-  wx.makePhoneCall({ phoneNumber: String(phone), fail: () => {} })
-}
 /** 预览图片，支持 cloud:// */
 function previewImage(urls, current) {
   const list = (Array.isArray(urls) ? urls : [urls]).filter(Boolean)
   if (!list.length) return
   wx.previewImage({ urls: list, current: current || list[0] })
 }
-/** 数组去重（基本类型） */
-function unique(arr) { return Array.from(new Set(arr || [])) }
-/** 数字限幅 */
-function clamp(n, min, max) { return Math.min(Math.max(Number(n) || 0, min), max) }
-/** 星星数组，用于 wxml 渲染 */
-function starArray(score) {
-  const s = Math.round(Number(score) || 0)
-  return [1, 2, 3, 4, 5].map(i => i <= s)
-}
-
 module.exports = {
-  pad, toDate, formatDate, formatTime, formatShort, formatClock, fromNow, chatTime, countdown,
+  toDate, formatDate, formatTime, formatShort, fromNow, chatTime, countdown,
   toast, toastOk, loading, hideLoading, confirm, prompt, actionSheet,
-  debounce, throttle, sleep, deepClone,
-  isPhone, isStudentNo, isValidCoin, trimAll, cleanInvisible,
+  debounce,
+  isStudentNo, isValidCoin, trimAll, trimMultiline,
   uploadFile, chooseImage, getTempFileURL,
   getLocation, chooseLocation, distance, distanceText,
-  navTo, redirectTo, navBack, switchTab,
-  copyText, callPhone, previewImage, unique, clamp, starArray
+  navTo, switchTab, goHome, backOrHome,
+  copyText, previewImage
 }

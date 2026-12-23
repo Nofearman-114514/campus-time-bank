@@ -59,8 +59,18 @@ function requireOpenId() {
 async function requireAccount(openid) {
   const user = await getUser(openid)
   if (!user) throw bizError(401, '用户不存在，请重新登录')
+  /*
+   * ★ B1：login 自己的 action（updateProfile / submitCampusAuth / bindPhone / updateLocation）
+   *   以前只判「用户存在」，注销（canceled=true,status=0）或封禁（status=0）的账号仍能改资料、
+   *   提交认证、上报定位。这里与 _shared.requireUser 对齐：先区分「主动注销」与「违规封禁」。
+   */
+  if (user.canceled) throw bizError(403, MSG_ACCOUNT_CANCELED)
+  if (Number(user.status) === 0) throw bizError(403, '账号已被封禁，如有疑问请联系管理员')
   return user
 }
+
+/** ★ B1：注销文案不再写「请重新注册」——同一微信 openid 永远命中已有用户，并没有重新注册通道 */
+const MSG_ACCOUNT_CANCELED = '该账号已注销，数据不可恢复，无法继续使用。如需帮助请联系管理员'
 
 /** 数组字段清洗：去空、去重、限量 */
 function cleanArray(v, max, itemMax) {
@@ -185,6 +195,9 @@ async function actionLogin() {
   let isNew = false
 
   if (existed) {
+    // ★ B1：注销 / 封禁账号在写 lastLoginTime 之前就拒绝；先区分「主动注销」与「违规封禁」
+    if (existed.canceled) throw bizError(403, MSG_ACCOUNT_CANCELED)
+    if (Number(existed.status) === 0) throw bizError(403, '账号已被封禁，如有疑问请联系管理员')
     // 老用户：只刷新登录时间
     await db.collection(C.USERS).doc(existed._id).update({ data: { lastLoginTime: t } })
     user = Object.assign({}, existed, { lastLoginTime: t })
@@ -243,8 +256,6 @@ async function actionLogin() {
       if (fresh) user = fresh
     }
   }
-
-  if (user.status === 0) throw bizError(403, '账号已被封禁，如有疑问请联系管理员')
 
   return { user, isNew, config }
 }

@@ -1,7 +1,27 @@
 <!-- 订单详情 -->
 <view class="page">
 
-  <loading-skeleton wx:if="{{loading}}" type="detail" />
+  <!-- 缺参（M4）：深链没有 orderId → 明确错误态 + 回首页，不再永久骨架屏 -->
+  <empty
+    wx:if="{{paramError}}"
+    icon="🧾"
+    text="缺少订单参数"
+    desc="请从订单列表重新进入该订单"
+    btn="回首页"
+    bindaction="onGoHome"
+  />
+
+  <loading-skeleton wx:elif="{{loading}}" type="detail" />
+
+  <!-- ★ B6：订单加载失败 → 错误态 + 重试，不再落到没有数据的空白详情 -->
+  <empty
+    wx:elif="{{loadError}}"
+    icon="📡"
+    text="订单加载失败"
+    desc="{{loadError}}"
+    btn="重新加载"
+    bindaction="onRetry"
+  />
 
   <block wx:else>
     <view class="page-body {{actions.length ? 'page-body--has-bar' : ''}}">

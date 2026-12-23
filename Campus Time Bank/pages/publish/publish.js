@@ -115,7 +115,9 @@ Page({
     TAG_MAX,
     IMG_MAX,
 
-    submitting: false
+    submitting: false,
+    /** ★ B7：编辑模式回填失败时的错误态；有值时隐藏表单与提交条，只显示「重新加载」 */
+    loadError: ''
   },
 
   onLoad(options) {
@@ -127,10 +129,65 @@ Page({
      *   `_clientToken` 是同一次发布尝试（含网络重试）的幂等键，服务端按 作者+token 去重。
      */
     this._submitting = false
+    this._destroyed = false
+    this._editLoaded = !isEdit   // 新建页无需回填；编辑页要 loadDetail 成功后才允许保存
+    this._guardOk = false
+    this._guardBlocked = false
+    this._guardChecking = false
     this._clientToken = 'sk_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10)
     this.setData({ isEdit, editId: opts.id || '' })
     this.applyType(type)
-    this.loadCategories(isEdit ? opts.id : '')
+    /*
+     * ★ H2：发布前置认证守卫 —— 以前 onLoad 没有任何守卫，未认证用户能填完整页、上传图片、选点，
+     *   直到提交时云端 skill.create → requireVerified 才 403「请先完成校园认证」。
+     *   现在与 skill/detail 的立即预约使用同一套 requireUser（资料 + 校园认证），未通过时不加载表单数据。
+     */
+    this._guardAndInit()
+  },
+
+  async _guardAndInit() {
+    if (this._guardChecking || this._guardOk) return
+    // ★ 新-4 加固：重新复核守卫前，先取消旧的「失败自动返回」定时器，是否返回由本次复核结果决定
+    if (this._navTimer) {
+      clearTimeout(this._navTimer)
+      this._navTimer = null
+    }
+    this._guardChecking = true
+    let ok = false
+    try {
+      await getApp().requireUser({ profile: true, verified: true })
+      ok = true
+    } catch (e) {
+      const msg = (e && e.message) || ''
+      // 这两句是 requireUser 引导去资料/认证页后抛出的正常控制流，不再重复 toast
+      if (msg !== '请先完善个人资料' && msg !== '请先完成校园认证') {
+        util.toast(msg || '登录失败，请稍后重试')
+      }
+    }
+    this._guardChecking = false
+    if (this._destroyed) return
+    if (ok) {
+      this._guardOk = true
+      this._guardBlocked = false
+      this.loadCategories(this.data.isEdit ? this.data.editId : '')
+      return
+    }
+    this._guardBlocked = true
+    // requireUser 已确认并 navigateTo 去认证/资料页时，当前栈顶不是本页 → 不返回；
+    // 用户取消引导（仍停在发布页）→ 退回上一页，避免停在没加载数据的空表单上。
+    this._guardBackLater(350)
+  },
+
+  /** ★ 新-3：H2 守卫失败后的延时返回也统一走 _navTimer（onUnload 清理 + _destroyed/栈顶校验） */
+  _guardBackLater(ms) {
+    if (this._navTimer) clearTimeout(this._navTimer)
+    this._navTimer = setTimeout(() => {
+      this._navTimer = null
+      // ★ 新-4：只有仍处于「守卫失败且未在复核」状态才踢出；onShow 已认证分支会把 _guardBlocked 置 false
+      if (this._destroyed || this._guardOk || !this._guardBlocked) return
+      if (getCurrentPages().pop() !== this) return
+      wx.navigateBack({ delta: 1, fail: () => util.switchTab('/pages/square/square') })
+    }, ms)
   },
 
   onShow() {
@@ -146,6 +203,29 @@ Page({
       }
       if (picked) wx.removeStorageSync(PICKER_KEY)
     } catch (e) { /* 忽略缓存异常 */ }
+    // ★ H2：从资料/认证页返回后，若已满足条件则继续初始化；仍未满足则退出发布页
+    if (this._guardBlocked && !this._guardOk && !this._guardChecking) {
+      const u = getApp().globalData.userInfo || {}
+      if (u.nickName && u.authStatus === 2) {
+        // ★ 新-4：清掉旧的失败返回定时器，再开始重新守卫（requireUser 慢时旧定时器不能把用户踢出）
+        if (this._navTimer) {
+          clearTimeout(this._navTimer)
+          this._navTimer = null
+        }
+        this._guardBlocked = false
+        this._guardAndInit()
+      } else {
+        this._guardBackLater(120)
+      }
+    }
+  },
+
+  onUnload() {
+    this._destroyed = true
+    if (this._navTimer) {
+      clearTimeout(this._navTimer)
+      this._navTimer = null
+    }
   },
 
   /* ================================================================
@@ -257,11 +337,24 @@ Page({
         latitude: skill.location ? skill.location.coordinates[1] : null
       })
       if (skill.type && skill.type !== this.data.type) this.applyType(skill.type, true)
+      this._editLoaded = true
+      this.setData({ loadError: '' })
+      return true
     } catch (e) {
-      util.toast(e.message)
+      // ★ B7：回填失败 → 明确错误态 + 重试；不再让用户对着空表单改完提交 update
+      this._editLoaded = false
+      this.setData({ loadError: (e && (e.message || e.errMsg)) || '技能信息加载失败，请重试' })
+      return false
     } finally {
       util.hideLoading()
     }
+  },
+
+  /** ★ B7：编辑回填失败后的「重新加载」 */
+  async onRetryEdit() {
+    if (!this.data.isEdit || !this.data.editId) return
+    this.setData({ loadError: '' })
+    await this.loadDetail(this.data.editId)
   },
 
   /* ================================================================
@@ -422,7 +515,7 @@ Page({
   validate() {
     const d = this.data
     const title = util.trimAll(d.title)
-    const desc = util.trimAll(d.desc)
+    const desc = util.trimMultiline(d.desc)
     if (!title) return '请填写标题'
     if (title.length > TITLE_MAX) return `标题最多 ${TITLE_MAX} 个字`
     if (!d.categoryId) return '请选择分类'
@@ -448,6 +541,10 @@ Page({
   async onSubmit() {
     // ★ B51：防重入口提前到 confirm 之前，并保持锁定到跳转（与原 B43 同款修复）
     if (this.data.submitting || this._submitting) return
+    // ★ B7：编辑页回填失败/尚未成功时禁止提交，避免把空内容或重填内容写回原技能
+    if (this.data.isEdit && (this.data.loadError || !this._editLoaded)) {
+      return util.toast('技能信息还未加载成功，请先重新加载')
+    }
     this._submitting = true
     let navigated = false
     try {
@@ -467,7 +564,7 @@ Page({
       const payload = {
         type: d.type,
         title: util.trimAll(d.title),
-        desc: util.trimAll(d.desc),
+        desc: util.trimMultiline(d.desc),
         categoryId: d.categoryId,
         price,
         duration: Number(dur.value) || 60,
@@ -495,7 +592,12 @@ Page({
         util.toastOk(d.isEdit ? '保存成功' : '发布成功')
         // 成功：保持锁定直到返回上一页，不在 finally 里提前解禁
         navigated = true
-        setTimeout(() => wx.navigateBack(), 600)
+        // ★ M2：保存到实例，onUnload 清理；回调前确认仍是当前页，提前返回不会再多退一层
+        this._navTimer = setTimeout(() => {
+          this._navTimer = null
+          if (getCurrentPages().pop() !== this) return
+          wx.navigateBack({ delta: 1, fail: () => util.switchTab('/pages/square/square') })
+        }, 600)
       } catch (e) {
         util.hideLoading()
         util.toast(e.message)

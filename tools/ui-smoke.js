@@ -52,7 +52,6 @@ const C = {
 /* 1. 从 app.json 收集全部页面（主包 + 分包）                            */
 /* ------------------------------------------------------------------ */
 const appJson = JSON.parse(fs.readFileSync(path.join(PROJECT, 'Campus Time Bank', 'app.json'), 'utf8'))
-const SUB_PREFIX = 'packageAdmin/'
 const routes = appJson.pages.slice()
 for (const sp of (appJson.subpackages || [])) {
   for (const p of (sp.pages || [])) routes.push(`${sp.root}/${p}`)

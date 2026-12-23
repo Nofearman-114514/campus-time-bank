@@ -910,6 +910,22 @@ module.exports = async function (t) {
   t.eq(after.orderExpireHours, 24, "★ 数值兜底：'abc' 不写入，保留 24")
   t.eq(after.serviceFee, 2.5, '合法数值 2.5 正常写入')
 
+  /* ★ B13：超时小时数禁止 0 / 小数（0 以前保存成功但运行期被 || 24 / || 72 顶回默认值） */
+  seedAdmin()
+  r = await A('saveConfig', { orderExpireHours: 0 })
+  t.eq(r.code, 400, '★ B13：orderExpireHours=0 → 400（不再提示保存成功却回退 24）')
+  t.ok(/至少 1 小时/.test(r.msg || ''), 'B13：0 小时错误文案明确提示至少 1 小时', r.msg)
+  after = (await A('config', {})).data
+  t.eq(after.orderExpireHours, 24, 'B13：orderExpireHours=0 被拒后配置未被改动')
+  r = await A('saveConfig', { confirmExpireHours: 0 })
+  t.eq(r.code, 400, '★ B13：confirmExpireHours=0 → 400')
+  t.eq((await A('config', {})).data.confirmExpireHours, 72, 'B13：confirmExpireHours=0 被拒后配置未被改动')
+  r = await A('saveConfig', { orderExpireHours: 1, confirmExpireHours: 2 })
+  t.eq(r.code, 0, 'B13：最小合法值 1 / 2 小时可正常保存')
+  after = (await A('config', {})).data
+  t.eq(after.orderExpireHours, 1, 'B13：orderExpireHours=1 原样保存')
+  t.eq(after.confirmExpireHours, 2, 'B13：confirmExpireHours=2 原样保存')
+
   seedAdmin()
   await A('saveConfig', { aboutUs: 123, hotCategories: 'not-array' })
   after = (await A('config', {})).data

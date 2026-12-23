@@ -10,7 +10,7 @@
 const {
   db, C, _,
   wrap, bizError, assert,
-  now, getOpenId, getUser, requireVerified,
+  now, getOpenId, getUser, requireUser, requireVerified,
   parsePage, paginateQuery,
   authorSnapshot, publicUser,
   assertInsideCampus, checkText, SEC_SCENE, cleanText
@@ -42,12 +42,6 @@ const str = v => (v === undefined || v === null ? '' : cleanText(v).trim())
 const cut = (s, n) => (s.length > n ? s.slice(0, n) : s)
 /** 去除首尾空白并折叠连续空白（与 Campus Time Bank/utils/util.js 的 trimAll 行为一致） */
 const trimAll = v => cleanText(v).trim().replace(/\s+/g, ' ')
-
-function requireOpenId() {
-  const openid = getOpenId()
-  if (!openid) throw bizError(401, '请先登录')
-  return openid
-}
 
 /**
  * 转义正则元字符（B50）：用户搜索词必须按「字面」匹配。
@@ -455,9 +449,9 @@ async function actionCreate(event) {
 
 /** update —— 编辑自己的技能 */
 async function actionUpdate(event) {
-  const openid = requireOpenId()
-  const creator = await getUser(openid)
-  if (!creator) throw bizError(401, '用户不存在，请重新登录')
+  // ★ B1：用 _shared.requireUser() —— 同时拦「已注销」「已封禁」账号（原先 getUser 只判存在）
+  const creator = await requireUser()
+  const openid = creator._openid
 
   const id = str(event.id)
   assert(id, '缺少技能 id')
@@ -548,11 +542,9 @@ async function actionUpdate(event) {
 
 /** remove —— 下架/删除（有进行中订单时拒绝，409） */
 async function actionRemove(event) {
-  const openid = requireOpenId()
-  // ★ 契约统一：先判账号存在（401）再判归属（403）——
-  //   未注册用户应该是 401（账号不存在），不是 403（权限不足）。
-  const me = await getUser(openid)
-  assert(me, '请先登录', 401)
+  // ★ B1：requireUser() 同时拦「未注册 401」「已注销/已封禁 403」；再判归属 403
+  const me = await requireUser()
+  const openid = me._openid
   const id = str(event.id)
   assert(id, '缺少技能 id')
 
@@ -589,11 +581,9 @@ async function actionRemove(event) {
 
 /** myList —— 我的发布（不看 status 限制，默认全部） */
 async function actionMyList(event) {
-  const openid = requireOpenId()
-  // ★ 契约统一：未注册用户应返回 401，而不是「code 0 + 空列表」——
-  //   后者让前端拿不到「你需要先登录」的信号，与其它 action 也不一致。
-  const me = await getUser(openid)
-  assert(me, '请先登录', 401)
+  // ★ B1：requireUser() —— 未注册 401；已注销/已封禁 403（原先 getUser 只判存在）
+  const me = await requireUser()
+  const openid = me._openid
   const { page, size } = parsePage(event, 10)
 
   const where = combine(buildConds(event, { openid }))
@@ -614,9 +604,9 @@ async function actionMyList(event) {
  * → { collected: Boolean }
  */
 async function actionCollect(event) {
-  const openid = requireOpenId()
-  const me = await getUser(openid)
-  assert(me, '请先登录', 401)
+  // ★ B1：requireUser() —— 已注销/已封禁账号不能继续收藏
+  const me = await requireUser()
+  const openid = me._openid
 
   const id = str(event.id)
   assert(id, '缺少技能 id', 400)
@@ -657,9 +647,9 @@ async function actionCollect(event) {
  * 每条附带 collectedTime，前端可显示「x 天前收藏」。
  */
 async function actionMyFavorites(event) {
-  const openid = requireOpenId()
-  const me = await getUser(openid)
-  assert(me, '请先登录', 401)
+  // ★ B1：requireUser() —— 已注销/已封禁账号不能继续读「我的收藏」
+  const me = await requireUser()
+  const openid = me._openid
   const { page, size, skip } = parsePage(event, 10)
 
   const favRes = await db.collection(C.FAVORITES)
@@ -714,9 +704,9 @@ async function actionBanners() {
 
 /** report —— 举报（§3.11 / §4.2） */
 async function actionReport(event) {
-  const openid = requireOpenId()
-  const user = await getUser(openid)
-  if (!user) throw bizError(401, '用户不存在，请重新登录')
+  // ★ B1：requireUser() —— 已注销/已封禁账号不能继续举报
+  const user = await requireUser()
+  const openid = user._openid
 
   // ① 入参校验
   const targetType = str(event.targetType)
@@ -729,7 +719,8 @@ async function actionReport(event) {
   assert(reason, '请选择举报原因')
 
   // 补充说明：≤200 字，超出直接截断（避免用户填多了提交失败）
-  const remark = trimAll(event.remark).slice(0, 200)
+  // ★ B12：补充说明是多行 textarea，保留换行；只清洗不可见字符并 trim（reason 是预设单选仍走 trimAll）
+  const remark = cleanText(event.remark == null ? '' : event.remark).trim().slice(0, 200)
 
   /*
    * ★ 内容安全：举报理由和补充说明**也是用户写的 UGC**。

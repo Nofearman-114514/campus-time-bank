@@ -3,6 +3,18 @@
      改为自己按键盘高度缩短页面：导航栏与消息保持原位，输入栏正好落在键盘上方。 -->
 <view class="page room-page" style="height: {{pageHeight ? pageHeight + 'px' : '100vh'}};">
 
+  <!-- ★ M4：缺 chatId 的深链直接显示错误态 + 回首页，不再停在空聊天页 -->
+  <view wx:if="{{invalidChat}}" class="room-invalid">
+    <empty
+      icon="💬"
+      text="会话不存在"
+      desc="请从消息列表重新进入聊天"
+      btn="回首页"
+      bindaction="onGoHome"
+    />
+  </view>
+
+  <block wx:else>
   <!-- ============ 自定义导航栏 ============ -->
   <nav-bar title="{{toName || '聊天'}}" bg="{{navBg}}" color="{{navColor}}" showBack="{{true}}" fixed="{{true}}">
     <view slot="right" class="nb-right">
@@ -41,7 +53,7 @@
     </view>
 
     <!-- 消息列表 -->
-    <view wx:for="{{messages}}" wx:key="_id" class="msg-wrap">
+    <view wx:for="{{messages}}" wx:key="_id" id="msg-{{item._id}}" class="msg-wrap">
       <!-- 时间分隔：相邻消息超过 5 分钟才显示 -->
       <view wx:if="{{item.showTime}}" class="msg-time">{{item.timeText}}</view>
 
@@ -93,4 +105,5 @@
       bindtap="onSend"
     >发送</view>
   </view>
+  </block>
 </view>

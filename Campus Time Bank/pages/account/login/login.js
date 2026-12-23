@@ -28,6 +28,14 @@ Page({
     this.refreshCurrent()
   },
 
+  onUnload() {
+    // ★ M2：清理登录/退出后的延时 reLaunch
+    if (this._navTimer) {
+      clearTimeout(this._navTimer)
+      this._navTimer = null
+    }
+  },
+
   /** 看看现在是不是已经以某个内部账户登录了 */
   async refreshCurrent() {
     try {
@@ -53,14 +61,21 @@ Page({
     try {
       const res = await api.account.login({ username, password })
       util.toastOk('已登录：' + (res.nickName || username))
+      /*
+       * ★ 新-2：身份变了，全局角色立即更新 —— 以前放在 600ms 定时器里，用户在这期间手动返回时
+       *   定时器被 onUnload 清掉（或栈顶校验跳过），角色更新也一起丢了。现在先写全局态，定时器只负责 reLaunch。
+       */
+      const app0 = getApp()
+      if (app0 && app0.globalData) {
+        app0.globalData.isAdmin = !!res.isAdmin
+        app0.globalData.isDebugger = !!res.isDebugger
+        app0.globalData.role = res.role || 'user'
+      }
       // 身份变了，全局态要重来一遍：reLaunch 会重建页面并按新身份取数
-      setTimeout(() => {
-        const app = getApp()
-        if (app && app.globalData) {
-          app.globalData.isAdmin = !!res.isAdmin
-          app.globalData.isDebugger = !!res.isDebugger
-          app.globalData.role = res.role || 'user'
-        }
+      if (this._navTimer) clearTimeout(this._navTimer)
+      this._navTimer = setTimeout(() => {
+        this._navTimer = null
+        if (getCurrentPages().pop() !== this) return
         wx.reLaunch({ url: '/pages/mine/mine' })
       }, 600)
     } catch (e) {
@@ -84,6 +99,11 @@ Page({
       app.globalData.role = 'user'
     }
     util.toastOk('已退出')
-    setTimeout(() => wx.reLaunch({ url: '/pages/mine/mine' }), 500)
+    if (this._navTimer) clearTimeout(this._navTimer)
+    this._navTimer = setTimeout(() => {
+      this._navTimer = null
+      if (getCurrentPages().pop() !== this) return
+      wx.reLaunch({ url: '/pages/mine/mine' })
+    }, 500)
   }
 })
